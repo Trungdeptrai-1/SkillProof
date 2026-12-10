@@ -14,7 +14,9 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -72,23 +74,26 @@ class CertificateScreen(QWidget):
         self._status = StatusBanner()
         layout.addWidget(self._status)
 
+        toolbar = QHBoxLayout()
         self._refresh_button = QPushButton("Tải chứng chỉ")
         self._refresh_button.setStyleSheet(secondary_button_style(font_size=12))
         self._refresh_button.clicked.connect(self.refresh)
-        layout.addWidget(self._refresh_button, alignment=Qt.AlignmentFlag.AlignRight)
+        toolbar.addStretch()
+        toolbar.addWidget(self._refresh_button)
+        layout.addLayout(toolbar)
+
+        # ── Splitter ngang: bảng (trái) | panel hành động (phải, có cuộn) ────
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(6)
+
         self._table = QTableWidget(0, 7)
         self._table.setHorizontalHeaderLabels(
-            [
-                "Mã chứng chỉ",
-                "Chủ sở hữu",
-                "Kỹ năng",
-                "Điểm",
-                "Trạng thái",
-                "Cấp ngày",
-                "Hết hạn",
-            ]
+            ["Mã chứng chỉ", "Chủ sở hữu", "Kỹ năng",
+             "Điểm", "Trạng thái", "Cấp ngày", "Hết hạn"]
         )
-        self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self._table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
         self._table.horizontalHeader().setMinimumSectionSize(80)
         self._table.verticalHeader().setVisible(False)
         self._table.verticalHeader().setDefaultSectionSize(42)
@@ -97,72 +102,112 @@ class CertificateScreen(QWidget):
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.itemSelectionChanged.connect(self._selection_changed)
-        layout.addWidget(self._table, stretch=1)
+        splitter.addWidget(self._table)
 
-        self._management_section = QWidget()
-        management = QVBoxLayout(self._management_section)
-        management.setContentsMargins(0, 0, 0, 0)
-        management.setSpacing(14)
+        # ── Panel phải: xác minh + cấp + thu hồi ────────────────────────────
+        right_container = QWidget()
+        right_lay = QVBoxLayout(right_container)
+        right_lay.setContentsMargins(0, 0, 0, 0)
+        right_lay.setSpacing(12)
 
+        # Xác minh
         self._verify_panel = QFrame()
         self._verify_panel.setObjectName("CertificateVerifyPanel")
         self._verify_panel.setStyleSheet(
-            "QFrame#CertificateVerifyPanel { background: #FFFFFF;"
-            " border: 1px solid #DEE7F0; border-radius: 12px; }"
+            "QFrame#CertificateVerifyPanel{background:#FFFFFF;"
+            "border:1px solid #DEE7F0;border-radius:12px;}"
         )
-        verify_box = QVBoxLayout(self._verify_panel)
-        verify_box.setContentsMargins(18, 15, 18, 15)
-        verify_box.addWidget(QLabel("Tra cứu và xác minh chứng chỉ"))
+        verify_lay = QVBoxLayout(self._verify_panel)
+        verify_lay.setContentsMargins(18, 14, 18, 14)
+        verify_lay.setSpacing(8)
+        v_title = QLabel("Tra cứu và xác minh chứng chỉ")
+        v_title.setStyleSheet("font-size:13px;font-weight:600;color:#132D4D;")
+        verify_lay.addWidget(v_title)
         verify_form = QFormLayout()
+        verify_form.setSpacing(6)
         self._verify_code = QLineEdit()
         self._verify_code.setPlaceholderText("Nhập mã chứng chỉ")
         self._verify_button = QPushButton("Xác minh")
         self._verify_button.setStyleSheet(secondary_button_style(font_size=12))
         self._verify_button.clicked.connect(self._verify_certificate)
-        verify_form.addRow("Mã chứng chỉ", self._verify_code)
-        verify_form.addRow(self._verify_button)
-        verify_box.addLayout(verify_form)
-        management.addWidget(self._verify_panel)
+        verify_form.addRow("Mã chứng chỉ:", self._verify_code)
+        verify_form.addRow("", self._verify_button)
+        verify_lay.addLayout(verify_form)
+        right_lay.addWidget(self._verify_panel)
 
+        # Cấp chứng chỉ (admin/có quyền)
         self._issue_panel = QFrame()
         self._issue_panel.setObjectName("CertificateIssuePanel")
         self._issue_panel.setStyleSheet(
-            "QFrame#CertificateIssuePanel { background: #FFFFFF;"
-            " border: 1px solid #DEE7F0; border-radius: 12px; }"
+            "QFrame#CertificateIssuePanel{background:#FFFFFF;"
+            "border:1px solid #DEE7F0;border-radius:12px;}"
         )
-        issue_box = QVBoxLayout(self._issue_panel)
-        issue_box.setContentsMargins(18, 15, 18, 15)
-        issue_box.addWidget(QLabel("Cấp chứng chỉ — nghiệp vụ quản trị"))
+        issue_lay = QVBoxLayout(self._issue_panel)
+        issue_lay.setContentsMargins(18, 14, 18, 14)
+        issue_lay.setSpacing(8)
+        i_title = QLabel("Cấp chứng chỉ")
+        i_title.setStyleSheet("font-size:13px;font-weight:600;color:#132D4D;")
+        issue_lay.addWidget(i_title)
+        i_note = QLabel(
+            "Nhập ID ứng viên và kỹ năng. Tra cứu ID trong trang "
+            "Quản lý người dùng và Danh mục kỹ năng."
+        )
+        i_note.setWordWrap(True)
+        i_note.setStyleSheet("font-size:11px;color:#66768B;")
+        issue_lay.addWidget(i_note)
         issue_form = QFormLayout()
+        issue_form.setSpacing(6)
         self._user_id = QSpinBox()
         self._user_id.setRange(0, 2147483647)
         self._user_id.setSpecialValueText("Chọn Candidate")
         self._user_id.setValue(0)
+        self._user_id.setToolTip("ID ứng viên — xem trong Quản lý người dùng")
         self._skill_id = QSpinBox()
         self._skill_id.setRange(0, 2147483647)
         self._skill_id.setSpecialValueText("Chọn kỹ năng")
         self._skill_id.setValue(0)
+        self._skill_id.setToolTip("ID kỹ năng — xem trong Danh mục kỹ năng")
         self._issue_button = QPushButton("Cấp chứng chỉ")
         self._issue_button.setStyleSheet(
             primary_button_style(font_size=12, padding="8px 14px")
         )
         self._issue_button.clicked.connect(self._issue_certificate)
-        issue_form.addRow("Mã tài khoản ứng viên", self._user_id)
-        issue_form.addRow("Mã kỹ năng", self._skill_id)
-        issue_form.addRow(self._issue_button)
-        issue_box.addLayout(issue_form)
-        management.addWidget(self._issue_panel)
         self._revoke_button = QPushButton("Thu hồi chứng chỉ đã chọn")
         self._revoke_button.setStyleSheet(secondary_button_style(font_size=12))
         self._revoke_button.clicked.connect(self._revoke_certificate)
-        issue_form.addRow(self._revoke_button)
-        layout.addWidget(self._management_section)
+        issue_form.addRow("ID ứng viên:", self._user_id)
+        issue_form.addRow("ID kỹ năng:", self._skill_id)
+        issue_form.addRow("", self._issue_button)
+        issue_form.addRow("", self._revoke_button)
+        issue_lay.addLayout(issue_form)
+        right_lay.addWidget(self._issue_panel)
+
         self._verification_status = QLabel("")
         self._verification_status.setWordWrap(True)
-        layout.addWidget(self._verification_status)
+        self._verification_status.setStyleSheet(
+            "font-size:12px;padding:6px;border-radius:6px;"
+        )
+        right_lay.addWidget(self._verification_status)
+        right_lay.addStretch()
+
+        # Scroll area cho panel phải
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        right_scroll.setWidget(right_container)
+        right_scroll.setMinimumWidth(240)
+        right_scroll.setMaximumWidth(380)
+        splitter.addWidget(right_scroll)
+
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        layout.addWidget(splitter, 1)
+
+        # ── Trạng thái ban đầu ────────────────────────────────────────────────
+        self._management_section = right_container   # backward compat
 
         if self._role == "candidate":
-            self._management_section.hide()
+            self._issue_panel.hide()
         self._refresh_button.setEnabled(self._controller is not None)
         self._set_management_enabled(False, False)
         self._revoke_button.setEnabled(False)

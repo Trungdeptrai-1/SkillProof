@@ -9,12 +9,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -23,8 +25,10 @@ from PySide6.QtWidgets import (
 )
 
 from app.utils.constants import (
+    COLOR_ACCENT,
     COLOR_NAVY_DARK,
     COLOR_OFF_WHITE,
+    COLOR_SUCCESS,
     COLOR_TEXT_MUTED,
     WINDOW_MIN_HEIGHT,
     WINDOW_MIN_WIDTH,
@@ -167,6 +171,9 @@ class CandidateAssessmentScreen(QWidget):
     def _build_exam_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        layout.setSpacing(10)
+
+        # Header: tiêu đề + meta
         self._exam_title = QLabel("Chọn lời mời để tải bài thi.")
         self._exam_title.setStyleSheet(
             f"color:{COLOR_NAVY_DARK};font-size:19px;font-weight:700;"
@@ -176,14 +183,20 @@ class CandidateAssessmentScreen(QWidget):
         self._exam_meta.setStyleSheet(f"color:{COLOR_TEXT_MUTED};")
         layout.addWidget(self._exam_meta)
 
+        # Thanh tiến độ
         self._progress_label = QLabel("Chưa có câu trả lời được lưu.")
         layout.addWidget(self._progress_label)
         self._progress = QProgressBar()
         self._progress.setRange(0, 1)
         self._progress.setValue(0)
         self._progress.setFormat("%v/%m đáp án đã lưu")
+        self._progress.setStyleSheet(
+            "QProgressBar{background:#E8EDF4;border-radius:5px;height:10px;}"
+            f"QProgressBar::chunk{{background:{COLOR_ACCENT};border-radius:5px;}}"
+        )
         layout.addWidget(self._progress)
 
+        # Điều hướng câu hỏi
         question_header = QHBoxLayout()
         self._question_counter = QLabel("")
         self._question_counter.setStyleSheet(
@@ -205,28 +218,42 @@ class CandidateAssessmentScreen(QWidget):
         question_header.addWidget(self._next_question)
         layout.addLayout(question_header)
 
+        # Vùng câu hỏi + options trong QScrollArea
+        question_area = QWidget()
+        question_area_lay = QVBoxLayout(question_area)
+        question_area_lay.setContentsMargins(0, 0, 0, 0)
+        question_area_lay.setSpacing(12)
+
         self._question_prompt = QLabel("")
         self._question_prompt.setWordWrap(True)
         self._question_prompt.setStyleSheet(
-            f"color:{COLOR_NAVY_DARK};font-size:16px;background:white;"
+            f"color:{COLOR_NAVY_DARK};font-size:15px;background:white;"
             "border:1px solid #DCE3EB;border-radius:8px;padding:16px;"
         )
-        layout.addWidget(self._question_prompt)
+        self._question_prompt.setMinimumHeight(80)
+        question_area_lay.addWidget(self._question_prompt)
 
         self._options_group = QButtonGroup(self)
         self._options_group.setExclusive(True)
         self._options_layout = QVBoxLayout()
-        self._options_layout.setSpacing(10)
-        layout.addLayout(self._options_layout)
-        layout.addStretch()
+        self._options_layout.setSpacing(8)
+        question_area_lay.addLayout(self._options_layout)
+        question_area_lay.addStretch()
 
+        question_scroll = QScrollArea()
+        question_scroll.setWidgetResizable(True)
+        question_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        question_scroll.setWidget(question_area)
+        layout.addWidget(question_scroll, 1)
+
+        # Nút hành động
         actions = QHBoxLayout()
         self._save_answer_button = QPushButton("Lưu đáp án")
         self._save_answer_button.setStyleSheet(secondary_button_style(font_size=12))
         self._save_answer_button.clicked.connect(self._save_current_answer)
         self._submit_exam_button = QPushButton("Nộp bài")
         self._submit_exam_button.setStyleSheet(
-            primary_button_style(font_size=12, padding="8px 14px")
+            primary_button_style(font_size=12, padding="8px 18px")
         )
         self._submit_exam_button.clicked.connect(self._submit_exam)
         actions.addStretch()
@@ -239,16 +266,47 @@ class CandidateAssessmentScreen(QWidget):
     def _build_result_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        layout.setSpacing(14)
+
+        # Card kết quả
+        result_card = QFrame()
+        result_card.setObjectName("ResultCard")
+        result_card.setStyleSheet(
+            "QFrame#ResultCard{background:white;border:1px solid #DCE3EB;"
+            "border-radius:12px;}"
+        )
+        card_lay = QVBoxLayout(result_card)
+        card_lay.setContentsMargins(24, 20, 24, 20)
+        card_lay.setSpacing(10)
+
         self._result_title = QLabel("Chưa chọn kết quả.")
         self._result_title.setStyleSheet(
-            f"color:{COLOR_NAVY_DARK};font-size:19px;font-weight:700;"
+            f"color:{COLOR_NAVY_DARK};font-size:18px;font-weight:700;"
         )
+        self._result_title.setWordWrap(True)
+        card_lay.addWidget(self._result_title)
+
         self._result_score = QLabel("")
+        self._result_score.setStyleSheet(
+            f"color:{COLOR_ACCENT};font-size:28px;font-weight:700;"
+        )
+        card_lay.addWidget(self._result_score)
+
         self._result_status = QLabel("")
+        self._result_status.setStyleSheet(
+            f"color:{COLOR_TEXT_MUTED};font-size:13px;"
+        )
+        self._result_status.setWordWrap(True)
+        card_lay.addWidget(self._result_status)
+
         self._result_date = QLabel("")
-        for label in (self._result_title, self._result_score, self._result_status, self._result_date):
-            label.setWordWrap(True)
-            layout.addWidget(label)
+        self._result_date.setStyleSheet(
+            f"color:{COLOR_TEXT_MUTED};font-size:12px;"
+        )
+        self._result_date.setWordWrap(True)
+        card_lay.addWidget(self._result_date)
+
+        layout.addWidget(result_card)
         layout.addStretch()
         return tab
 

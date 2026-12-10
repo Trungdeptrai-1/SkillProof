@@ -1,0 +1,551 @@
+"""
+client.video.video_call
+========================
+UDP P2P video/audio engine cho SkillProof Video Call.
+
+Kiến trúc:
+  Video capture:
+    QCamera → QMediaCaptureSession → QVideoSink
+      → _on_video_frame() → scale to 640×360 → JPEG(q=50)
+      → struct.pack("!I", len) + jpeg_bytes → UDP sendto peer
+
+  Video display:
+    UDP recvfrom → struct.unpack header → jpeg_bytes
+      → QImage.loadFromData → emit remote_frame_ready(QImage)
+
+  Audio capture (PySide6/Qt6):
+    QAudioSource(format, device) → start(QIODevice)
+      → QIODevice.readyRead → read() → PCM bytes
+      → accumulate → 20ms chunks (640 bytes @ 16kHz s16le mono)
+      → struct.pack("!I", len) + pcm → UDP sendto peer
+
+  Audio playback:
+    UDP recvfrom → struct.unpack header → pcm_bytes
+      → QAudioSink (non-pull mode: sink.start() returns QIODevice)
+      → write(pcm_bytes) → speaker output
+
+UDP packet format:
+    [4 bytes big-endian uint32 = payload length][payload]
+    Max video packet: 128 KB (single JPEG frame, UDP fragment if needed)
+    Max audio packet: 4 KB (20ms PCM chunk)
+
+Giới hạn:
+    - UDP: không đảm bảo thứ tự, có thể mất gói → chấp nhận được cho LAN demo
+    - Không có jitter buffer → audio có thể ngắt ngắn khi mạng congested
+    - JPEG q=50 → ~15–50 KB/frame → ~225–750 KB/s @ 15fps (OK trên LAN)
+"""
+
+from __future__ import annotations
+
+import logging
+import socket
+import struct
+import threading
+import time
+from typing import Any
+
+from PySide6.QtCore import (
+    QByteArray, QBuffer, QIODevice, QObject, QThread, Signal, Slot,
+)
+from PySide6.QtGui import QImage
+from PySide6.QtMultimedia import (
+    QAudioFormat,
+    QAudioSink,
+    QAudioSource,
+    QCamera,
+    QMediaCaptureSession,
+    QMediaDevices,
+    QVideoSink,
+)
+
+logger = logging.getLogger(__name__)
+
+# ── Cấu hình ─────────────────────────────────────────────────────────────────
+VIDEO_MAX_PACKET  = 128 * 1024   # 128 KB max per JPEG — single UDP datagram
+AUDIO_MAX_PACKET  = 4  * 1024   # 4 KB max per audio chunk
+VIDEO_FRAME_W     = 640
+VIDEO_FRAME_H     = 360
+FRAME_RATE_FPS    = 15
+AUDIO_SAMPLE_RATE = 16000        # Hz
+AUDIO_CHANNELS    = 1
+AUDIO_BITS        = 16           # s16le
+AUDIO_CHUNK_MS    = 20           # ms per chunk
+AUDIO_CHUNK_BYTES = int(
+    AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * (AUDIO_BITS // 8) * AUDIO_CHUNK_MS / 1000
+)  # = 640 bytes
+JPEG_QUALITY      = 50
+RECV_TIMEOUT_SEC  = 1.0
+HEADER_FMT        = "!I"
+HEADER_SIZE       = struct.calcsize(HEADER_FMT)   # 4 bytes
+
+
+# ── UDP helpers ───────────────────────────────────────────────────────────────
+
+def _send_packet(sock: socket.socket, addr: tuple[str, int], payload: bytes) -> None:
+    """Gửi [4-byte length][payload] qua UDP. Fire-and-forget, không throw."""
+    if not payload or len(payload) > max(VIDEO_MAX_PACKET, AUDIO_MAX_PACKET):
+        return
+    try:
+        packet = struct.pack(HEADER_FMT, len(payload)) + payload
+        sock.sendto(packet, addr)
+    except OSError:
+        pass
+
+
+def _unpack_packet(data: bytes) -> bytes | None:
+    """Giải mã [4-byte length][payload] từ một UDP datagram.
+    Trả None nếu malformed."""
+    if len(data) < HEADER_SIZE:
+        return None
+    (length,) = struct.unpack_from(HEADER_FMT, data, 0)
+    if length == 0 or length != len(data) - HEADER_SIZE:
+        return None
+    return data[HEADER_SIZE:]
+
+
+# ── UDP receiver (runs in its own QThread) ────────────────────────────────────
+
+class _UdpReceiver(QObject):
+    """Recv loop cho một UDP port. Chạy trong QThread riêng."""
+
+    packet_received = Signal(bytes)   # raw payload (JPEG or PCM)
+    error_occurred  = Signal(str)
+
+    def __init__(self, local_port: int, label: str = "udp",
+                 parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._port  = local_port
+        self._label = label
+        self._stop  = threading.Event()
+        self._sock: socket.socket | None = None
+
+    @Slot()
+    def start_recv(self) -> None:
+        try:
+            self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # Increase recv buffer for video
+            self._sock.setsockopt(
+                socket.SOL_SOCKET, socket.SO_RCVBUF, 2 * 1024 * 1024
+            )
+            self._sock.bind(("0.0.0.0", self._port))
+            self._sock.settimeout(RECV_TIMEOUT_SEC)
+            logger.info("[%s] UDP recv bound on port %d", self._label, self._port)
+        except OSError as exc:
+            msg = f"Không thể bind UDP port {self._port}: {exc}"
+            logger.error("[%s] %s", self._label, msg)
+            self.error_occurred.emit(msg)
+            return
+
+        # UDP: each recvfrom() is exactly one datagram — no stream reassembly
+        while not self._stop.is_set():
+            try:
+                data, _addr = self._sock.recvfrom(VIDEO_MAX_PACKET + HEADER_SIZE)
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+
+            payload = _unpack_packet(data)
+            if payload:
+                self.packet_received.emit(payload)
+
+        if self._sock:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+        logger.info("[%s] UDP recv stopped on port %d", self._label, self._port)
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._sock:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+
+
+# ── Audio input device (QIODevice → accumulate → emit chunks) ─────────────────
+
+class _AudioInputDevice(QIODevice):
+    """QIODevice được nối với QAudioSource.
+    QAudioSource ghi PCM vào đây qua writeData().
+    Ta gom đủ AUDIO_CHUNK_BYTES rồi emit chunk_ready.
+    """
+
+    chunk_ready = Signal(bytes)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._buf = bytearray()
+
+    # QIODevice interface
+    def readData(self, max_size: int) -> bytes:
+        return b""
+
+    def writeData(self, data) -> int:
+        raw = bytes(data) if not isinstance(data, bytes) else data
+        self._buf.extend(raw)
+        while len(self._buf) >= AUDIO_CHUNK_BYTES:
+            chunk = bytes(self._buf[:AUDIO_CHUNK_BYTES])
+            del self._buf[:AUDIO_CHUNK_BYTES]
+            self.chunk_ready.emit(chunk)
+        return len(raw)
+
+
+# ── Main engine ───────────────────────────────────────────────────────────────
+
+class VideoCallEngine(QObject):
+    """
+    Điều phối video/audio call qua UDP P2P.
+
+    Signals:
+      remote_frame_ready(QImage) — frame từ peer (render trong UI thread)
+      status_changed(str)        — "waiting"|"connected"|"ended"|"error"
+      error_occurred(str)        — thông báo lỗi
+    """
+
+    remote_frame_ready = Signal(QImage)
+    remote_audio_ready = Signal(bytes)
+    status_changed     = Signal(str)
+    error_occurred     = Signal(str)
+
+    def __init__(
+        self,
+        video_port: int,
+        audio_port: int,
+        peer_host:  str = "",
+        peer_video: int = 0,
+        peer_audio: int = 0,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._video_port = video_port
+        self._audio_port = audio_port
+        self._peer_host  = peer_host
+        self._peer_video = peer_video
+        self._peer_audio = peer_audio
+
+        self._running        = False
+        self._camera_muted   = False
+        self._mic_muted      = False
+        self._last_vid_time  = 0.0
+        self._frame_interval = 1.0 / FRAME_RATE_FPS
+
+        # Objects initialised in start()
+        self._camera:            QCamera | None             = None
+        self._capture_session:   QMediaCaptureSession | None = None
+        self._video_sink:        QVideoSink | None           = None
+        self._audio_source:      QAudioSource | None         = None
+        self._audio_input_dev:   _AudioInputDevice | None   = None
+        self._audio_sink:        QAudioSink | None           = None
+        self._audio_sink_io:     QIODevice | None            = None
+        self._video_send_sock:   socket.socket | None        = None
+        self._audio_send_sock:   socket.socket | None        = None
+        self._video_recv:        _UdpReceiver | None         = None
+        self._audio_recv:        _UdpReceiver | None         = None
+        self._video_recv_thread: QThread | None              = None
+        self._audio_recv_thread: QThread | None              = None
+
+    # ══════════════════════════════════════════════════════════════════════
+    # Lifecycle
+    # ══════════════════════════════════════════════════════════════════════
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        logger.info(
+            "VideoCallEngine.start: video=%d audio=%d peer=%s:%d/%d",
+            self._video_port, self._audio_port,
+            self._peer_host, self._peer_video, self._peer_audio,
+        )
+        # UDP send sockets
+        self._video_send_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._audio_send_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+        self._start_camera()
+        self._start_audio_input()
+        self._start_audio_output()
+        self._start_recv_loops()
+
+        self.status_changed.emit(
+            "connected" if (self._peer_host and self._peer_video) else "waiting"
+        )
+
+    def stop(self) -> None:
+        if not self._running:
+            return
+        self._running = False
+        logger.info("VideoCallEngine.stop")
+
+        # 1. Camera
+        if self._camera:
+            self._camera.stop()
+            self._camera = None
+
+        # 2. Audio source (microphone)
+        if self._audio_source:
+            self._audio_source.stop()
+            self._audio_source = None
+        if self._audio_input_dev:
+            self._audio_input_dev.close()
+            self._audio_input_dev = None
+
+        # 3. Audio sink (speaker)
+        if self._audio_sink:
+            self._audio_sink.stop()
+            self._audio_sink    = None
+            self._audio_sink_io = None
+
+        # 4. Recv workers + threads
+        for recv in (self._video_recv, self._audio_recv):
+            if recv:
+                recv.stop()
+        for thread in (self._video_recv_thread, self._audio_recv_thread):
+            if thread and thread.isRunning():
+                thread.quit()
+                thread.wait(2000)
+
+        # 5. Send sockets
+        for sock in (self._video_send_sock, self._audio_send_sock):
+            if sock:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+        self.status_changed.emit("ended")
+        logger.info("VideoCallEngine: fully stopped")
+
+    def set_peer(self, host: str, video_port: int, audio_port: int) -> None:
+        """Gọi khi peer join phòng (phát hiện qua polling JOIN_CALL)."""
+        self._peer_host  = host
+        self._peer_video = video_port
+        self._peer_audio = audio_port
+        if self._running and host and video_port and audio_port:
+            self.status_changed.emit("connected")
+            logger.info(
+                "VideoCallEngine: peer=%s video=%d audio=%d",
+                host, video_port, audio_port,
+            )
+
+    # ══════════════════════════════════════════════════════════════════════
+    # Camera (video capture)
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _start_camera(self) -> None:
+        cameras = QMediaDevices.videoInputs()
+        if not cameras:
+            logger.warning("VideoCallEngine: no camera found")
+            self.error_occurred.emit("Không tìm thấy camera.")
+            return
+
+        self._camera        = QCamera(cameras[0])
+        self._video_sink    = QVideoSink(self)
+        self._capture_session = QMediaCaptureSession(self)
+        self._capture_session.setCamera(self._camera)
+        self._capture_session.setVideoSink(self._video_sink)
+        self._video_sink.videoFrameChanged.connect(self._on_video_frame)
+        self._camera.start()
+        logger.info("Camera: %s", cameras[0].description())
+
+    @Slot()
+    def _on_video_frame(self, frame) -> None:
+        """Capture frame từ camera → JPEG → UDP → peer."""
+        if not self._running or self._camera_muted:
+            return
+        now = time.monotonic()
+        if now - self._last_vid_time < self._frame_interval:
+            return
+        self._last_vid_time = now
+
+        if not frame.isValid():
+            return
+
+        img = frame.toImage()
+        if img.isNull():
+            return
+
+        # Scale to target resolution (maintain aspect ratio)
+        if img.width() > VIDEO_FRAME_W or img.height() > VIDEO_FRAME_H:
+            img = img.scaled(
+                VIDEO_FRAME_W, VIDEO_FRAME_H,
+                Qt_KeepAspectRatio,
+                Qt_SmoothTransformation,
+            )
+
+        # Encode to JPEG in memory
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QBuffer.OpenModeFlag.WriteOnly)
+        ok = img.save(buf, "JPEG", JPEG_QUALITY)
+        buf.close()
+        if not ok:
+            return
+
+        jpeg = bytes(ba)
+        if jpeg and self._peer_host and self._peer_video and self._video_send_sock:
+            _send_packet(
+                self._video_send_sock,
+                (self._peer_host, self._peer_video),
+                jpeg,
+            )
+
+    def get_capture_session(self) -> QMediaCaptureSession | None:
+        return self._capture_session
+
+    # ══════════════════════════════════════════════════════════════════════
+    # Audio input (microphone → UDP)
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _audio_format(self) -> QAudioFormat:
+        fmt = QAudioFormat()
+        fmt.setSampleRate(AUDIO_SAMPLE_RATE)
+        fmt.setChannelCount(AUDIO_CHANNELS)
+        fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        return fmt
+
+    def _start_audio_input(self) -> None:
+        mics = QMediaDevices.audioInputs()
+        if not mics:
+            logger.warning("VideoCallEngine: no microphone")
+            return
+
+        fmt = self._audio_format()
+        # QAudioSource is the PySide6/Qt6 name for QAudioInput in Qt5
+        self._audio_source    = QAudioSource(mics[0], fmt, self)
+        self._audio_input_dev = _AudioInputDevice(self)
+        self._audio_input_dev.open(QIODevice.OpenModeFlag.WriteOnly)
+        self._audio_input_dev.chunk_ready.connect(self._on_audio_chunk)
+
+        # Start capture: QAudioSource writes PCM into our QIODevice
+        self._audio_source.start(self._audio_input_dev)
+        logger.info(
+            "AudioSource started: %s  chunk=%d bytes",
+            mics[0].description(), AUDIO_CHUNK_BYTES,
+        )
+
+    @Slot(bytes)
+    def _on_audio_chunk(self, pcm: bytes) -> None:
+        """PCM chunk ready → gửi đến peer."""
+        if not self._running or self._mic_muted:
+            return
+        if self._peer_host and self._peer_audio and self._audio_send_sock:
+            _send_packet(
+                self._audio_send_sock,
+                (self._peer_host, self._peer_audio),
+                pcm,
+            )
+
+    # ══════════════════════════════════════════════════════════════════════
+    # Audio output (UDP → speaker)
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _start_audio_output(self) -> None:
+        speakers = QMediaDevices.audioOutputs()
+        if not speakers:
+            logger.warning("VideoCallEngine: no audio output device")
+            return
+
+        fmt = self._audio_format()
+        self._audio_sink   = QAudioSink(speakers[0], fmt, self)
+        # Pull mode: sink.start() returns a QIODevice we write PCM into
+        self._audio_sink_io = self._audio_sink.start()
+        if self._audio_sink_io is None:
+            logger.error("AudioSink.start() returned None")
+        else:
+            logger.info("AudioSink started: %s", speakers[0].description())
+
+    def _play_pcm(self, pcm: bytes) -> None:
+        """Write PCM bytes to audio sink. Called from recv thread via signal."""
+        if not self._running or not self._audio_sink_io:
+            return
+        try:
+            written = self._audio_sink_io.write(pcm)
+            if written < len(pcm):
+                logger.debug("AudioSink partial write %d/%d", written, len(pcm))
+        except Exception as exc:
+            logger.debug("AudioSink write error: %s", exc)
+
+    # ══════════════════════════════════════════════════════════════════════
+    # UDP receive loops
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _start_recv_loops(self) -> None:
+        # Video receiver
+        self._video_recv        = _UdpReceiver(self._video_port, "video")
+        self._video_recv_thread = QThread(self)
+        self._video_recv.moveToThread(self._video_recv_thread)
+        self._video_recv_thread.started.connect(self._video_recv.start_recv)
+        self._video_recv.packet_received.connect(self._on_remote_video)
+        self._video_recv.error_occurred.connect(
+            lambda e: self.error_occurred.emit(f"Video recv: {e}")
+        )
+        self._video_recv_thread.start()
+
+        # Audio receiver
+        self._audio_recv        = _UdpReceiver(self._audio_port, "audio")
+        self._audio_recv_thread = QThread(self)
+        self._audio_recv.moveToThread(self._audio_recv_thread)
+        self._audio_recv_thread.started.connect(self._audio_recv.start_recv)
+        self._audio_recv.packet_received.connect(self._on_remote_audio)
+        self._audio_recv.error_occurred.connect(
+            lambda e: self.error_occurred.emit(f"Audio recv: {e}")
+        )
+        self._audio_recv_thread.start()
+
+    @Slot(bytes)
+    def _on_remote_video(self, jpeg: bytes) -> None:
+        """JPEG bytes từ peer → QImage → signal → UI render."""
+        img = QImage()
+        if img.loadFromData(jpeg, "JPEG") and not img.isNull():
+            self.remote_frame_ready.emit(img)
+
+    @Slot(bytes)
+    def _on_remote_audio(self, pcm: bytes) -> None:
+        """PCM bytes từ peer → phát loa."""
+        self._play_pcm(pcm)
+        self.remote_audio_ready.emit(pcm)
+
+    # ══════════════════════════════════════════════════════════════════════
+    # Controls
+    # ══════════════════════════════════════════════════════════════════════
+
+    def toggle_camera(self, muted: bool) -> None:
+        self._camera_muted = muted
+        if self._camera:
+            if muted:
+                self._camera.stop()
+                logger.info("Camera muted")
+            else:
+                self._camera.start()
+                logger.info("Camera unmuted")
+
+    def toggle_mic(self, muted: bool) -> None:
+        self._mic_muted = muted
+        logger.info("Mic %s", "muted" if muted else "unmuted")
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    @property
+    def has_camera(self) -> bool:
+        return self._camera is not None
+
+    @property
+    def has_microphone(self) -> bool:
+        return self._audio_source is not None
+
+
+# ── Qt enum aliases (avoid import of Qt at module top to keep headless tests fast) ──
+
+try:
+    from PySide6.QtCore import Qt
+    Qt_KeepAspectRatio     = Qt.AspectRatioMode.KeepAspectRatio
+    Qt_SmoothTransformation = Qt.TransformationMode.SmoothTransformation
+except ImportError:
+    Qt_KeepAspectRatio      = 1   # fallback for unit tests without display
+    Qt_SmoothTransformation = 1

@@ -460,51 +460,13 @@ class LoginScreen(QWidget):
         """)
         back_btn.clicked.connect(self._handle_back)
 
-        # Overlay back button lên brand panel góc trên trái
-        brand_wrapper = QWidget()
-        brand_wrapper.setMinimumWidth(360)
-        bw_layout = QVBoxLayout(brand_wrapper)
-        bw_layout.setContentsMargins(0, 0, 0, 0)
-        bw_layout.setSpacing(0)
-
-        back_row = QHBoxLayout()
-        back_row.setContentsMargins(12, 12, 12, 0)
-        back_row.addWidget(back_btn)
-        back_row.addStretch()
-
-        top_overlay = QWidget()
-        top_overlay.setLayout(back_row)
-        top_overlay.setStyleSheet("background: transparent;")
-
-        # Stack back button trên brand panel bằng cách đặt vào layout
-        inner_stack = QVBoxLayout()
-        inner_stack.setContentsMargins(0, 0, 0, 0)
-        inner_stack.setSpacing(0)
-
-        # Dùng QWidget để overlay
-        container = QWidget()
-        container.setMinimumWidth(360)
-        cl = QVBoxLayout(container)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(0)
-
-        back_bar = QWidget()
-        back_bar.setFixedHeight(44)
-        back_bar.setStyleSheet("background: transparent;")
-        bb_layout = QHBoxLayout(back_bar)
-        bb_layout.setContentsMargins(12, 8, 12, 0)
-        bb_layout.addWidget(back_btn)
-        bb_layout.addStretch()
-
-        cl.addWidget(self._brand_panel)
-
-        # Dùng absolute position sẽ phức tạp với Qt layout.
-        # Giải pháp: đặt back_btn vào layout của brand_panel trực tiếp
+        # Back button được inject vào layout của brand panel ngay dưới đây.
+        # (Đã dọn các wrapper chết: top_overlay/container/back_bar/inner_stack
+        #  trước đây được tạo nhưng không bao giờ add vào widget tree.)
 
         main.addWidget(self._brand_panel, stretch=4)
         main.addWidget(self._form_panel,  stretch=5)
 
-        # Thêm back button vào brand panel layout
         self._inject_back_button(back_btn)
 
     def _inject_back_button(self, btn: QPushButton) -> None:

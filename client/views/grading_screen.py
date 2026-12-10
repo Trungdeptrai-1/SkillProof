@@ -7,11 +7,15 @@ from collections.abc import Callable
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDoubleSpinBox,
+    QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
     QPlainTextEdit,
+    QScrollArea,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -76,41 +80,74 @@ class GradingScreen(QWidget):
         self._refresh_button.clicked.connect(self.refresh)
         layout.addWidget(self._refresh_button, alignment=Qt.AlignmentFlag.AlignRight)
 
+        # ── Splitter dọc: bảng bài chờ (trên) | vùng chấm 2 cột (dưới) ────────
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setHandleWidth(6)
+
         self._table = QTableWidget(0, 4)
         self._table.setHorizontalHeaderLabels(
             ["Ứng viên", "Bài đánh giá", "Dạng bài", "Trạng thái"]
         )
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._table.setMinimumHeight(120)
         self._table.itemSelectionChanged.connect(self._selection_changed)
-        layout.addWidget(self._table, stretch=1)
+        splitter.addWidget(self._table)
+
+        # Vùng dưới: trái = bài nộp, phải = form chấm
+        work_split = QSplitter(Qt.Orientation.Horizontal)
+        work_split.setHandleWidth(6)
+
+        # Trái: bài nộp
+        left = QWidget()
+        left_lay = QVBoxLayout(left)
+        left_lay.setContentsMargins(0, 8, 0, 0)
+        left_lay.setSpacing(8)
 
         self._candidate = QLabel("Chọn bài để xem nội dung.")
         self._candidate.setStyleSheet(
-            f"color:{COLOR_NAVY_DARK};font-size:16px;font-weight:600;"
+            f"color:{COLOR_NAVY_DARK};font-size:15px;font-weight:600;"
         )
-        layout.addWidget(self._candidate)
+        self._candidate.setWordWrap(True)
+        left_lay.addWidget(self._candidate)
         self._prompt = QLabel("")
         self._prompt.setWordWrap(True)
-        layout.addWidget(self._prompt)
+        self._prompt.setStyleSheet("color:#66768B;font-size:12px;")
+        left_lay.addWidget(self._prompt)
         self._answer = QPlainTextEdit()
         self._answer.setReadOnly(True)
-        self._answer.setMinimumHeight(100)
-        layout.addWidget(self._answer, stretch=1)
+        self._answer.setMinimumHeight(200)
+        self._answer.setPlaceholderText("Bài nộp của ứng viên hiển thị tại đây.")
+        left_lay.addWidget(self._answer, 1)
+        work_split.addWidget(left)
 
-        grade_row = QHBoxLayout()
-        grade_row.addWidget(QLabel("Điểm:"))
+        # Phải: form chấm trong scroll
+        right_container = QWidget()
+        right_lay = QVBoxLayout(right_container)
+        right_lay.setContentsMargins(0, 8, 0, 0)
+        right_lay.setSpacing(10)
+
+        grade_panel = QFrame()
+        grade_panel.setObjectName("GradeFormPanel")
+        grade_panel.setStyleSheet(
+            "QFrame#GradeFormPanel{background:white;"
+            "border:1px solid #DCE3EB;border-radius:10px;}"
+        )
+        grade_form = QFormLayout(grade_panel)
+        grade_form.setContentsMargins(16, 14, 16, 14)
+        grade_form.setSpacing(10)
+
         self._score = QDoubleSpinBox()
         self._score.setRange(0, 1000000)
         self._score.setDecimals(2)
-        grade_row.addWidget(self._score)
-        grade_row.addWidget(QLabel("Nhận xét:"))
-        grade_row.addStretch()
-        layout.addLayout(grade_row)
+        self._score.setStyleSheet("font-size:16px;font-weight:600;")
+        grade_form.addRow("Điểm:", self._score)
+
         self._feedback = QPlainTextEdit()
         self._feedback.setPlaceholderText("Nhập nhận xét đánh giá.")
-        self._feedback.setMaximumHeight(90)
-        layout.addWidget(self._feedback)
+        self._feedback.setMinimumHeight(140)
+        grade_form.addRow("Nhận xét:", self._feedback)
+        right_lay.addWidget(grade_panel)
 
         actions = QHBoxLayout()
         self._save_grade_button = QPushButton("Lưu kết quả chấm")
@@ -118,13 +155,29 @@ class GradingScreen(QWidget):
         self._save_grade_button.clicked.connect(self._save_grade)
         self._release_button = QPushButton("Công bố kết quả")
         self._release_button.setStyleSheet(
-            primary_button_style(font_size=12, padding="8px 14px")
+            primary_button_style(font_size=12, padding="8px 18px")
         )
         self._release_button.clicked.connect(self._release_result)
-        actions.addStretch()
-        actions.addWidget(self._save_grade_button)
-        actions.addWidget(self._release_button)
-        layout.addLayout(actions)
+        actions.addWidget(self._save_grade_button, 1)
+        actions.addWidget(self._release_button, 1)
+        right_lay.addLayout(actions)
+        right_lay.addStretch()
+
+        right_scroll = QScrollArea()
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        right_scroll.setWidget(right_container)
+        work_split.addWidget(right_scroll)
+
+        work_split.setStretchFactor(0, 3)
+        work_split.setStretchFactor(1, 2)
+        work_split.setSizes([480, 280])
+        splitter.addWidget(work_split)
+
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([200, 420])
+        layout.addWidget(splitter, 1)
 
     def refresh(self) -> None:
         if self._controller is None:

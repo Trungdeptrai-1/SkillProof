@@ -9,12 +9,15 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
+    QSplitter,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -127,7 +130,19 @@ class CompanyRecruitmentScreen(QWidget):
 
     def _build_positions_tab(self) -> QWidget:
         tab = QWidget()
-        layout = QVBoxLayout(tab)
+        # QSplitter ngang: danh sách bên trái | form bên phải
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(6)
+        tab_lay = QVBoxLayout(tab)
+        tab_lay.setContentsMargins(0, 0, 0, 0)
+        tab_lay.addWidget(splitter, 1)
+
+        # ── Phần trái: bảng + tìm kiếm ───────────────────────────────────────
+        list_widget = QWidget()
+        list_lay = QVBoxLayout(list_widget)
+        list_lay.setContentsMargins(0, 0, 0, 0)
+        list_lay.setSpacing(8)
+
         controls = QHBoxLayout()
         self._position_search = QLineEdit()
         self._position_search.setPlaceholderText("Lọc vị trí trong danh sách")
@@ -135,12 +150,12 @@ class CompanyRecruitmentScreen(QWidget):
         self._positions_refresh = QPushButton("Tải lại")
         self._positions_refresh.setStyleSheet(secondary_button_style(font_size=12))
         self._positions_refresh.clicked.connect(self.refresh_positions)
-        controls.addWidget(self._position_search, stretch=1)
+        controls.addWidget(self._position_search, 1)
         controls.addWidget(self._positions_refresh)
-        layout.addLayout(controls)
+        list_lay.addLayout(controls)
 
         self._positions_status = StatusBanner(tab)
-        layout.addWidget(self._positions_status)
+        list_lay.addWidget(self._positions_status)
         self._positions_table = self._make_table(
             ["Mã", "Vị trí", "Địa điểm", "Trạng thái"]
         )
@@ -159,17 +174,50 @@ class CompanyRecruitmentScreen(QWidget):
         self._positions_table.itemSelectionChanged.connect(
             self._position_selection_changed
         )
-        layout.addWidget(self._positions_table, stretch=2)
+        list_lay.addWidget(self._positions_table, 1)
+        splitter.addWidget(list_widget)
+
+        # ── Phần phải: form tạo/sửa tin trong card + scroll ──────────────────
+        form_scroll = QScrollArea()
+        form_scroll.setWidgetResizable(True)
+        form_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        form_scroll.setMaximumWidth(380)
+
+        form_container = QWidget()
+        form_container.setObjectName("PositionFormContainer")
+        form_container.setStyleSheet(
+            "QWidget#PositionFormContainer{background:transparent;}"
+        )
+        fc_lay = QVBoxLayout(form_container)
+        fc_lay.setContentsMargins(0, 0, 0, 0)
+        fc_lay.setSpacing(12)
+
+        form_card = QFrame()
+        form_card.setObjectName("PositionFormCard")
+        form_card.setStyleSheet(
+            "QFrame#PositionFormCard{background:white;"
+            "border:1px solid #DCE3EB;border-radius:10px;}"
+        )
+        card_lay = QVBoxLayout(form_card)
+        card_lay.setContentsMargins(18, 14, 18, 14)
+        card_lay.setSpacing(8)
+
+        form_title = QLabel("Tạo / Sửa vị trí tuyển dụng")
+        form_title.setStyleSheet(
+            "font-size:13px;font-weight:600;color:#132D4D;"
+        )
+        card_lay.addWidget(form_title)
 
         form = QFormLayout()
+        form.setSpacing(8)
         self._position_title = QLineEdit()
         self._position_title.setPlaceholderText("Ví dụ: Kỹ sư phần mềm")
         self._position_location = QLineEdit()
         self._position_location.setPlaceholderText("Địa điểm làm việc")
         self._position_description = QTextEdit()
-        self._position_description.setMaximumHeight(76)
+        self._position_description.setMaximumHeight(80)
         self._position_requirements = QTextEdit()
-        self._position_requirements.setMaximumHeight(60)
+        self._position_requirements.setMaximumHeight(66)
         self._position_status = QComboBox()
         self._position_status.addItem("Bản nháp", "draft")
         self._position_status.addItem("Đang tuyển", "published")
@@ -179,7 +227,7 @@ class CompanyRecruitmentScreen(QWidget):
         form.addRow("Mô tả", self._position_description)
         form.addRow("Yêu cầu", self._position_requirements)
         form.addRow("Trạng thái", self._position_status)
-        layout.addLayout(form)
+        card_lay.addLayout(form)
 
         actions = QHBoxLayout()
         self._position_save = QPushButton("Tạo vị trí")
@@ -187,18 +235,25 @@ class CompanyRecruitmentScreen(QWidget):
             primary_button_style(font_size=12, padding="8px 14px")
         )
         self._position_save.clicked.connect(self._save_position)
-        self._position_edit = QPushButton("Sửa vị trí đã chọn")
+        self._position_edit = QPushButton("Sửa đã chọn")
         self._position_edit.setStyleSheet(secondary_button_style(font_size=12))
         self._position_edit.setEnabled(False)
         self._position_edit.clicked.connect(self._edit_position)
         self._position_clear = QPushButton("Xoá biểu mẫu")
         self._position_clear.setStyleSheet(secondary_button_style(font_size=12))
         self._position_clear.clicked.connect(self._clear_position_form)
-        actions.addStretch()
         actions.addWidget(self._position_edit)
         actions.addWidget(self._position_clear)
         actions.addWidget(self._position_save)
-        layout.addLayout(actions)
+        card_lay.addLayout(actions)
+        fc_lay.addWidget(form_card)
+        fc_lay.addStretch()
+
+        form_scroll.setWidget(form_container)
+        splitter.addWidget(form_scroll)
+
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
         return tab
 
     def _build_assessments_tab(self) -> QWidget:
