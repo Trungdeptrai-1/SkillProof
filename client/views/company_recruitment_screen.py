@@ -56,6 +56,7 @@ class CompanyRecruitmentScreen(QWidget):
         super().__init__(parent)
         self.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         self._controller = controller
+        self._bank_mode = getattr(controller, "bank_mode", False) is True
         self._on_back_cb: Callable[[], None] | None = None
         self._positions: tuple[Position, ...] = ()
         self._assessments: tuple[Assessment, ...] = ()
@@ -326,11 +327,12 @@ class CompanyRecruitmentScreen(QWidget):
         form.addRow("Kỹ năng", self._assessment_skill)
         self._question_author = QComboBox()
         self._question_author_status = StatusBanner(tab)
-        form.addRow("Expert soạn câu hỏi *", self._question_author)
+        form.addRow("Chuyên gia phụ trách *", self._question_author)
         form.addRow(self._question_author_status)
         card_layout.addLayout(form)
 
-        question_group = QVBoxLayout()
+        legacy_questions = QWidget()
+        question_group = QVBoxLayout(legacy_questions)
         question_group.setSpacing(8)
         self._question_prompt = QLineEdit()
         self._question_prompt.setPlaceholderText("Nội dung câu hỏi")
@@ -373,7 +375,7 @@ class CompanyRecruitmentScreen(QWidget):
         self._question_add.setStyleSheet(secondary_button_style(font_size=12))
         self._question_add.clicked.connect(self._add_question)
         question_group.addWidget(self._question_add, 0, Qt.AlignmentFlag.AlignRight)
-        card_layout.addLayout(question_group)
+        card_layout.addWidget(legacy_questions)
         self._questions_table = self._make_table(
             ["Câu hỏi", "Phương án", "Đáp án đúng"]
         )
@@ -383,6 +385,27 @@ class CompanyRecruitmentScreen(QWidget):
         self._question_remove.setStyleSheet(secondary_button_style(font_size=12))
         self._question_remove.clicked.connect(self._remove_question)
         card_layout.addWidget(self._question_remove, 0, Qt.AlignmentFlag.AlignRight)
+        if self._bank_mode:
+            legacy_questions.hide()
+            self._questions_table.hide()
+            self._question_remove.hide()
+            hint = QLabel("Chọn kỹ năng và chuyên gia, sau đó đánh dấu câu hỏi từ ngân hàng. Đề cần đủ cả ba dạng.")
+            hint.setWordWrap(True)
+            card_layout.addWidget(hint)
+            self._bank_refresh = QPushButton("Tải ngân hàng câu hỏi")
+            self._bank_refresh.clicked.connect(self._load_bank_questions)
+            card_layout.addWidget(self._bank_refresh)
+            self._bank_table = self._make_table(["Chọn / Câu hỏi", "Dạng", "Điểm"])
+            self._bank_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            self._bank_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+            self._bank_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+            self._bank_table.setMinimumHeight(180)
+            card_layout.addWidget(self._bank_table)
+            self._bank_summary = QLabel("Chọn kỹ năng, chuyên gia rồi tải ngân hàng.")
+            self._bank_summary.setWordWrap(True)
+            card_layout.addWidget(self._bank_summary)
+            self._bank_table.itemChanged.connect(self._update_bank_summary)
+            self._assessment_skill.currentIndexChanged.connect(self._load_bank_questions)
         self._assessment_create = QPushButton("Tạo bài thi")
         self._assessment_create.setStyleSheet(
             primary_button_style(font_size=12, padding="8px 14px")
@@ -638,7 +661,52 @@ class CompanyRecruitmentScreen(QWidget):
         self._question_author_changed()
         return ""
 
+    def _load_bank_questions(self, *_args) -> None:
+        if not self._bank_mode or not hasattr(self, "_assessment_create"):
+            return
+        self._bank_table.setRowCount(0)
+        skill, expert = self._assessment_skill.currentData(), self._question_author.currentData()
+        if not isinstance(skill, int) or not isinstance(expert, int):
+            self._bank_summary.setText("Chọn kỹ năng và chuyên gia.")
+            self._assessment_create.setEnabled(False)
+            return
+        data, error = self._controller.list_bank_questions(skill, expert)
+        if error:
+            self._bank_summary.setText(error)
+            self._assessment_create.setEnabled(False)
+            return
+        questions = (data or {}).get("questions", [])
+        self._bank_table.blockSignals(True)
+        self._bank_table.setRowCount(len(questions))
+        for row, question in enumerate(questions):
+            item = QTableWidgetItem(question["title"])
+            item.setToolTip(question["title"])
+            item.setData(Qt.ItemDataRole.UserRole, question["id"])
+            item.setData(Qt.ItemDataRole.UserRole + 1, question["question_type"])
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked)
+            self._bank_table.setItem(row, 0, item)
+            self._bank_table.setItem(row, 1, QTableWidgetItem({"multiple_choice": "Trắc nghiệm", "essay": "Tự luận", "coding": "Coding"}[question["question_type"]]))
+            self._bank_table.setItem(row, 2, QTableWidgetItem(str(question["points"])))
+        self._bank_table.blockSignals(False)
+        self._update_bank_summary()
+
+    def _bank_selection(self):
+        return [self._bank_table.item(row, 0) for row in range(self._bank_table.rowCount())
+                if self._bank_table.item(row, 0) is not None and self._bank_table.item(row, 0).checkState() == Qt.CheckState.Checked]
+
+    def _update_bank_summary(self, *_args):
+        selected = self._bank_selection()
+        kinds = {item.data(Qt.ItemDataRole.UserRole + 1) for item in selected}
+        points = sum(float(self._bank_table.item(item.row(), 2).text()) for item in selected)
+        ready = kinds == {"multiple_choice", "essay", "coding"}
+        self._assessment_create.setEnabled(ready)
+        self._bank_summary.setText(f"Đã chọn {len(selected)} câu · {points:g} điểm." + ("" if ready else " Cần đủ 3 dạng. Nếu chưa có, chuyên gia hãy bổ sung ngân hàng."))
+
     def _question_author_changed(self, *_: object) -> None:
+        if self._bank_mode:
+            self._load_bank_questions()
+            return
         expert_id = self._question_author.currentData()
         self._assessment_create.setEnabled(
             self._controller is not None
@@ -1046,6 +1114,21 @@ class CompanyRecruitmentScreen(QWidget):
         title = self._assessment_title.text().strip()
         if not title:
             self._status.set_status("Tên bài thi không được để trống.", "error")
+            return
+        if self._bank_mode:
+            selected = self._bank_selection()
+            result = self._controller.create_bank_assessment(
+                title, self._assessment_description.toPlainText().strip(),
+                self._assessment_duration.value(), self._assessment_skill.currentData(), expert_id,
+                [item.data(Qt.ItemDataRole.UserRole) for item in selected],
+            )
+            if not result.success:
+                self._status.set_status(result.message, "error")
+                return
+            self._assessment_title.clear()
+            self._assessment_description.clear()
+            self.refresh_assessments()
+            self._status.set_status(result.message, "success")
             return
         if not self._question_drafts:
             self._status.set_status("Thêm ít nhất một câu hỏi trước khi lưu.", "error")
