@@ -507,3 +507,71 @@ def test_main_window_uses_real_recruitment_adapters_by_default(
     assert window._company_recruitment._position_save.isEnabled()
     assert window._company_recruitment._positions_table.rowCount() == 0
     window.close()
+
+
+def test_remote_recruitment_exam_flow(fresh_db, tcp_login):
+    from app.integration.remote_adapters import (
+        RemoteCandidateAssessmentAdapter, RemoteCompanyRecruitmentAdapter,
+    )
+    from app.utils.helpers import hash_password
+
+    password = "RecruitmentPass1"
+    ids = {}
+    for role in ("company", "candidate", "expert"):
+        email = f"{role}-exam-tcp@example.test"
+        fresh_db.execute(
+            "INSERT INTO users(username,email,password,full_name,role,is_active) VALUES(?,?,?,?,?,1)",
+            (role + "-exam-tcp", email, hash_password(password), role.title(), role),
+        )
+        ids[role] = fresh_db.fetchone("SELECT id FROM users WHERE email=?", (email,))["id"]
+    fresh_db.execute(
+        "INSERT INTO candidate_profiles(user_id,is_discoverable) VALUES(?,1)", (ids["candidate"],)
+    )
+    fresh_db.execute(
+        """INSERT INTO company_expert_contracts(company_id,expert_id,contract_code,status)
+           VALUES(?,?,'CTR-EXAM-TCP','active')""", (ids["company"], ids["expert"])
+    )
+    tcp_login("company-exam-tcp@example.test", password)
+    company = RemoteCompanyRecruitmentAdapter()
+    candidates = company.list_candidates()
+    assert candidates.success, candidates.message
+    assert ids["candidate"] in [row.id for row in candidates.items]
+
+    position = company.create_position("TCP job", "Demo", "Python", "Da Nang", "published")
+    assert position.success, position.message
+    position_id = company.list_positions().items[0].id
+    question = QuestionDraft("2 + 2?", ("4", "5", "6", "7"), 0)
+    assessment = company.create_assessment("TCP exam", "Demo", 30, (question,), expert_id=ids["expert"])
+    assert assessment.success, assessment.message
+    exam_id = company.list_assessments().items[0].id
+    invited = company.send_invitation(position_id, exam_id, ids["candidate"])
+    assert invited.success, invited.message
+
+    tcp_login("candidate-exam-tcp@example.test", password)
+    candidate = RemoteCandidateAssessmentAdapter()
+    invitations = candidate.list_invitations()
+    assert invitations.success, invitations.message
+    invitation_id = invitations.items[0].id
+    opened = candidate.get_exam(invitation_id)
+    assert opened.success, opened.message
+    q = opened.exam.questions[0]
+    saved = candidate.save_answer(invitation_id, q.id, q.options[0].id)
+    assert saved.success, saved.message
+    submitted = candidate.submit_exam(invitation_id)
+    assert submitted.success, submitted.message
+    before = candidate.get_result(invitation_id)
+    assert before.success and before.result.score is None
+
+    tcp_login("company-exam-tcp@example.test", password)
+    results = company.list_results()
+    assert results.success, results.message
+    assert len(results.items) == 1
+    assert results.items[0].score == 10
+    released = company.release_results(exam_id)
+    assert released.success, released.message
+
+    tcp_login("candidate-exam-tcp@example.test", password)
+    after = candidate.get_result(invitation_id)
+    assert after.success, after.message
+    assert after.result.score == 10
+    assert after.result.max_score == 10
