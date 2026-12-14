@@ -472,8 +472,8 @@ class RecruitmentRepository:
 
     def add_question(
         self,
-        company_id: int,
-        exam_id: int,
+        company_id: int | None,
+        exam_id: int | None,
         *,
         title: str,
         content: str,
@@ -485,7 +485,11 @@ class RecruitmentRepository:
         test_cases: Sequence[Mapping[str, object]] = (),
         supported_languages: Sequence[str] | None = None,
         reference_answer: str | None = None,
+        bank_skill_id: int | None = None,
     ) -> Record | None:
+        bank_only = company_id is None and exam_id is None
+        if bank_only and bank_skill_id is None:
+            raise sqlite3.IntegrityError("Bank questions require a skill.")
         if expert_id is None:
             raise sqlite3.IntegrityError(
                 "Question ownership is unresolved: provide the active contracted "
@@ -546,60 +550,67 @@ class RecruitmentRepository:
             raise sqlite3.IntegrityError("Reference answer must be text.")
 
         with self._transaction() as conn:
-            paper = conn.execute(
-                """
-                SELECT id, is_published FROM exam_papers
-                WHERE id = ? AND created_by = ?
-                """,
-                (exam_id, company_id),
-            ).fetchone()
-            if paper is None or paper["is_published"]:
-                return None
+            if bank_only:
+                expert = conn.execute("SELECT 1 FROM users WHERE id=? AND role='expert' AND is_active=1 AND is_deleted=0", (expert_id,)).fetchone()
+                skill = conn.execute("SELECT 1 FROM skills WHERE id=? AND is_active=1", (bank_skill_id,)).fetchone()
+                if not expert or not skill:
+                    raise sqlite3.IntegrityError("Expert or skill not available.")
+            else:
+                paper = conn.execute(
+                    """
+                    SELECT id, is_published FROM exam_papers
+                    WHERE id = ? AND created_by = ?
+                    """,
+                    (exam_id, company_id),
+                ).fetchone()
+                if paper is None or paper["is_published"]:
+                    return None
 
-            expert = conn.execute(
-                """
-                SELECT 1
-                FROM users AS u
-                JOIN company_expert_contracts AS c ON c.expert_id = u.id
-                WHERE u.id = ? AND u.role = 'expert'
-                  AND c.company_id = ? AND c.status = 'active'
-                LIMIT 1
-                """,
-                (expert_id, company_id),
-            ).fetchone()
-            if expert is None:
-                raise sqlite3.IntegrityError(
-                    "Question owner must be an expert with an active company contract."
-                )
+                expert = conn.execute(
+                    """
+                    SELECT 1
+                    FROM users AS u
+                    JOIN company_expert_contracts AS c ON c.expert_id = u.id
+                    WHERE u.id = ? AND u.role = 'expert'
+                      AND c.company_id = ? AND c.status = 'active'
+                    LIMIT 1
+                    """,
+                    (expert_id, company_id),
+                ).fetchone()
+                if expert is None:
+                    raise sqlite3.IntegrityError(
+                        "Question owner must be an expert with an active company contract."
+                    )
 
             question_cursor = conn.execute(
                 """
                 INSERT INTO question_bank
-                    (expert_id, question_type, title, content, difficulty, points,
+                    (expert_id, skill_id, question_type, title, content, difficulty, points,
                      reference_answer, test_cases, supported_languages, is_published)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    expert_id, question_type, title, content, difficulty, points,
-                    reference_answer, stored_test_cases, stored_languages,
+                    expert_id, bank_skill_id, question_type, title, content, difficulty, points,
+                    reference_answer, stored_test_cases, stored_languages, int(bank_only),
                 ),
             )
             question_id = question_cursor.lastrowid
-            sort_order = conn.execute(
-                """
-                SELECT COALESCE(MAX(sort_order), 0) + 1
-                FROM exam_paper_questions WHERE exam_paper_id = ?
-                """,
-                (exam_id,),
-            ).fetchone()[0]
-            conn.execute(
-                """
-                INSERT INTO exam_paper_questions
-                    (exam_paper_id, question_id, sort_order, points)
-                VALUES (?, ?, ?, ?)
-                """,
-                (exam_id, question_id, sort_order, points),
-            )
+            if not bank_only:
+                sort_order = conn.execute(
+                    """
+                    SELECT COALESCE(MAX(sort_order), 0) + 1
+                    FROM exam_paper_questions WHERE exam_paper_id = ?
+                    """,
+                    (exam_id,),
+                ).fetchone()[0]
+                conn.execute(
+                    """
+                    INSERT INTO exam_paper_questions
+                        (exam_paper_id, question_id, sort_order, points)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (exam_id, question_id, sort_order, points),
+                )
             for index, (option_content, is_correct) in enumerate(option_data, 1):
                 conn.execute(
                     """
@@ -3584,3 +3595,4 @@ class RecruitmentRepository:
                 "SELECT * FROM certificates WHERE id = ?", (certificate_id,)
             ).fetchone()
             return CertificateModel.from_row(row)
+
