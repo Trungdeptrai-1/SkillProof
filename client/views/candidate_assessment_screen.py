@@ -9,6 +9,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
+    QComboBox,
+    QPlainTextEdit,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -60,8 +62,8 @@ class CandidateAssessmentScreen(QWidget):
         self._active_invitation: CandidateInvitation | None = None
         self._exam: ExamDetails | None = None
         self._question_index = 0
-        self._saved_answers: dict[int, int] = {}
-        self._draft_answers: dict[int, int] = {}
+        self._saved_answers: dict[int, int | tuple[str, str | None]] = {}
+        self._draft_answers: dict[int, int | tuple[str, str | None]] = {}
         self._submitted_invitation_ids: set[int] = set()
         self._submission_in_progress = False
         self._submitted = False
@@ -468,7 +470,9 @@ class CandidateAssessmentScreen(QWidget):
         question_ids = [question.id for question in exam.questions]
         if len(question_ids) != len(set(question_ids)) or any(
             not question.prompt.strip()
-            or len(question.options) < 2
+            or question.kind not in ("multiple_choice", "essay", "coding")
+            or (question.kind == "multiple_choice" and len(question.options) < 2)
+            or (question.kind == "coding" and not question.supported_languages)
             or any(not option.text.strip() for option in question.options)
             or len({option.id for option in question.options})
             != len(question.options)
@@ -489,6 +493,10 @@ class CandidateAssessmentScreen(QWidget):
         invalid_saved_answer = False
         self._saved_answers = {}
         for question in exam.questions:
+            if question.kind != "multiple_choice":
+                if question.saved_answer is not None:
+                    self._saved_answers[question.id] = (question.saved_answer, question.saved_language)
+                continue
             option_ids = {option.id for option in question.options}
             if question.selected_option_id is None:
                 continue
@@ -533,7 +541,8 @@ class CandidateAssessmentScreen(QWidget):
         self._question_counter.setText(
             f"Câu {index + 1} / {len(self._exam.questions)}"
         )
-        self._question_prompt.setText(question.prompt)
+        kind_label = {"multiple_choice": "Trắc nghiệm", "essay": "Tự luận", "coding": "Coding"}.get(question.kind, question.kind)
+        self._question_prompt.setText(f"{kind_label} · {question.points:g} điểm\n{question.prompt}" if question.kind != "multiple_choice" else question.prompt)
         self._previous_question.setEnabled(index > 0 and not self._submitted)
         self._next_question.setEnabled(
             index < len(self._exam.questions) - 1 and not self._submitted
@@ -545,6 +554,37 @@ class CandidateAssessmentScreen(QWidget):
         self._clear_options()
         self._rendering_question = True
         selected_id = self._draft_answers.get(question.id)
+        if question.kind != "multiple_choice":
+            draft = selected_id if isinstance(selected_id, tuple) else ("", None)
+            language = QComboBox()
+            if question.kind == "coding":
+                for name in question.supported_languages:
+                    language.addItem(name, name)
+                if draft[1] in question.supported_languages:
+                    language.setCurrentIndex(language.findData(draft[1]))
+                self._options_layout.addWidget(language)
+                for sample_in, sample_out in question.public_cases:
+                    label = QLabel(f"Ví dụ: Input: {sample_in} → Output: {sample_out}")
+                    label.setWordWrap(True)
+                    self._options_layout.addWidget(label)
+            if question.kind != "coding":
+                self._options_layout.addWidget(language)
+                language.hide()
+            editor = QPlainTextEdit()
+            editor.setMinimumHeight(180)
+            editor.setPlaceholderText("Nhập mã nguồn" if question.kind == "coding" else "Nhập câu trả lời tự luận")
+            editor.setPlainText(draft[0])
+            editor.setReadOnly(self._submitted)
+            language.setEnabled(not self._submitted)
+            self._options_layout.addWidget(editor)
+            def changed():
+                if not self._rendering_question and not self._submitted:
+                    self._draft_answers[question.id] = (editor.toPlainText(), language.currentData() if question.kind == "coding" else None)
+                    self._update_progress()
+            editor.textChanged.connect(changed)
+            language.currentIndexChanged.connect(changed)
+            self._rendering_question = False
+            return
         for option in question.options:
             button = QRadioButton(option.text)
             button.setProperty("option_id", option.id)
@@ -591,6 +631,19 @@ class CandidateAssessmentScreen(QWidget):
         ):
             return
         question = self._exam.questions[self._question_index]
+        if question.kind != "multiple_choice":
+            draft = self._draft_answers.get(question.id)
+            if not isinstance(draft, tuple) or not draft[0].strip():
+                self._status.set_status("Nhập câu trả lời trước khi lưu.", "error")
+                return
+            result = self._controller.save_written_answer(self._active_invitation.id, question.id, *draft)
+            if not result.success:
+                self._status.set_status(result.message or "Không thể lưu bài làm.", "error")
+                return
+            self._saved_answers[question.id] = draft
+            self._update_progress()
+            self._status.set_status("Đã lưu bài làm.", "success")
+            return
         option_id = self._options_group.checkedId()
         if option_id < 0:
             self._status.set_status("Chọn một đáp án trước khi lưu.", "error")
@@ -657,6 +710,9 @@ class CandidateAssessmentScreen(QWidget):
                 "Lưu các đáp án đã chọn trước khi nộp bài.", "error"
             )
             return
+        if any(q.kind != "multiple_choice" for q in self._exam.questions) and any(q.id not in self._saved_answers for q in self._exam.questions):
+            self._status.set_status("Hoàn thành và lưu tất cả câu trắc nghiệm, tự luận và Coding trước khi nộp.", "error")
+            return
         answer = QMessageBox.question(
             self,
             "Xác nhận nộp bài",
@@ -683,8 +739,7 @@ class CandidateAssessmentScreen(QWidget):
         self._submitted = True
         self._submitted_invitation_ids.add(self._active_invitation.id)
         self._set_exam_controls_enabled(False)
-        for button in self._option_buttons.values():
-            button.setEnabled(False)
+        self._render_options(self._exam.questions[self._question_index])
         invitation_refresh_error = self.refresh_invitations()
         if (
             response.result is not None
@@ -770,13 +825,13 @@ class CandidateAssessmentScreen(QWidget):
             invitation.assessment_title if invitation else "Kết quả bài thi"
         )
         if result.score is None:
-            score_text = "Chưa công bố điểm" if result.status == "completed" else "Chưa có điểm"
+            score_text = "Đang chờ chuyên gia chấm" if result.status == "grading" else "Chưa công bố điểm"
         elif result.max_score is None:
             score_text = f"Điểm: {result.score:g}"
         else:
             score_text = f"Điểm: {result.score:g} / {result.max_score:g}"
         self._result_score.setText(score_text)
-        status_text = {"completed": "Đã nộp bài – chờ công bố", "released": "Đã công bố"}.get(result.status, result.status)
+        status_text = {"completed": "Đã nộp bài – chờ công bố", "grading": "Chờ chuyên gia chấm", "graded": "Đã chấm – chờ công bố", "released": "Đã công bố"}.get(result.status, result.status)
         self._result_status.setText(f"Trạng thái: {status_text}")
         self._result_date.setText(
             f"Hoàn thành: {result.submitted_at}" if result.submitted_at else ""
@@ -786,3 +841,4 @@ class CandidateAssessmentScreen(QWidget):
     def _handle_back(self) -> None:
         if self._on_back_cb is not None:
             self._on_back_cb()
+
