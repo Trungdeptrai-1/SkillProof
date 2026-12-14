@@ -593,6 +593,12 @@ def handle_profile_save(
         return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
     try:
         if session.role == "candidate":
+            portfolio = str(payload.get("portfolio_url") or "").strip()
+            years = payload.get("years_experience")
+            if portfolio and not (portfolio.lower().startswith(("http://", "https://", "www.")) or "." in portfolio):
+                return {}, "Địa chỉ portfolio không hợp lệ."
+            if years is not None and (not isinstance(years, int) or isinstance(years, bool) or years < 0):
+                return {}, "Số năm kinh nghiệm phải là số không âm."
             values = (
                 session.user_id,
                 str(payload.get("headline") or "").strip(),
@@ -1335,12 +1341,15 @@ def handle_collaboration_action(
             specialization = str(payload.get("specialization") or "").strip()
             availability = payload.get("availability")
             sql = """
-                SELECT ep.*,u.full_name,u.email
+                SELECT ep.id,ep.title,ep.specialization,ep.availability,ep.hourly_rate,ep.is_verified
                 FROM expert_profiles ep
                 JOIN users u ON u.id=ep.user_id
                 WHERE COALESCE(u.is_deleted,0)=0 AND u.is_active=1
+                  AND NOT EXISTS (SELECT 1 FROM company_expert_contracts c
+                    WHERE c.company_id=? AND c.expert_id=ep.user_id
+                    AND c.status IN ('pending_expert','active'))
             """
-            params: list[Any] = []
+            params: list[Any] = [session.user_id]
             if specialization:
                 sql += " AND (ep.specialization LIKE ? OR ep.title LIKE ?)"
                 pattern = f"%{specialization}%"
@@ -1356,34 +1365,41 @@ def handle_collaboration_action(
             if action == "CONTRACT_LIST":
                 if session.role not in ("company", "expert"):
                     return {}, "Vai trò này không có hợp đồng."
-                if session.role == "company":
-                    rows = connection.execute(
-                        "SELECT * FROM company_expert_contracts WHERE company_id=? ORDER BY id DESC",
-                        (session.user_id,),
-                    ).fetchall()
-                else:
-                    rows = connection.execute(
-                        "SELECT * FROM company_expert_contracts WHERE expert_id=? ORDER BY id DESC",
-                        (session.user_id,),
-                    ).fetchall()
+                owner = "c.company_id" if session.role == "company" else "c.expert_id"
+                sql = f"""SELECT c.*, cp.company_name, ep.title AS expert_title
+                    FROM company_expert_contracts c
+                    LEFT JOIN company_profiles cp ON cp.user_id=c.company_id
+                    LEFT JOIN expert_profiles ep ON ep.user_id=c.expert_id
+                    WHERE {owner}=?"""
+                params = [session.user_id]
+                if payload.get("status"):
+                    sql += " AND c.status=?"
+                    params.append(payload["status"])
+                rows = connection.execute(sql + " ORDER BY c.id DESC", params).fetchall()
                 return {"contracts": _rows_to_list(rows)}, None
             if action == "CONTRACT_INVITE" and session.role == "company":
                 expert_id = payload.get("expert_profile_id")
                 if not isinstance(expert_id, int) or isinstance(expert_id, bool):
                     return {}, "expert_profile_id không hợp lệ."
                 profile = connection.execute(
-                    "SELECT user_id FROM expert_profiles WHERE id=?",
+                    """SELECT ep.user_id FROM expert_profiles ep JOIN users u ON u.id=ep.user_id
+                       WHERE ep.id=? AND u.is_active=1 AND u.is_deleted=0
+                       AND ep.availability != 'unavailable'""",
                     (expert_id,),
                 ).fetchone()
                 if profile is None:
                     return {}, "Không tìm thấy chuyên gia."
                 expert_user_id = int(profile["user_id"])
+                if connection.execute("SELECT 1 FROM company_expert_contracts WHERE company_id=? AND expert_id=? AND status IN ('pending_expert','active')", (session.user_id, expert_user_id)).fetchone():
+                    return {}, "Đã có hợp đồng với chuyên gia này."
+                import uuid
+                code = f"CTR-{uuid.uuid4().hex[:8].upper()}"
                 cursor = connection.execute(
                     """
-                    INSERT INTO company_expert_contracts(company_id,expert_id,status,notes)
-                    VALUES(?,?, 'pending',?)
+                    INSERT INTO company_expert_contracts(company_id,expert_id,contract_code,status,notes,end_date)
+                    VALUES(?,?,?, 'pending_expert',?,?)
                     """,
-                    (session.user_id, expert_user_id, str(payload.get("notes") or "").strip()),
+                    (session.user_id, expert_user_id, code, str(payload.get("notes") or "").strip(), str(payload.get("end_date") or "").strip() or None),
                 )
                 connection.commit()
                 return {"contract_id": int(cursor.lastrowid), "message": "Đã gửi lời mời hợp tác."}, None
@@ -1393,7 +1409,7 @@ def handle_collaboration_action(
                 if not isinstance(contract_id, int) or isinstance(contract_id, bool):
                     return {}, "contract_id không hợp lệ."
                 cursor = connection.execute(
-                    "UPDATE company_expert_contracts SET status=? WHERE id=? AND expert_id=?",
+                    "UPDATE company_expert_contracts SET status=? WHERE id=? AND expert_id=? AND status='pending_expert'",
                     (status, contract_id, session.user_id),
                 )
                 if cursor.rowcount == 0:
@@ -1438,7 +1454,7 @@ def handle_collaboration_action(
                 if not isinstance(contract_id, int) or isinstance(contract_id, bool) or not title:
                     return {}, "contract_id hoặc tiêu đề nhiệm vụ không hợp lệ."
                 contract = connection.execute(
-                    "SELECT expert_id FROM company_expert_contracts WHERE id=? AND company_id=?",
+                    "SELECT expert_id FROM company_expert_contracts WHERE id=? AND company_id=? AND status='active'",
                     (contract_id, session.user_id),
                 ).fetchone()
                 if contract is None:
@@ -1453,7 +1469,7 @@ def handle_collaboration_action(
                         contract["expert_id"],
                         contract_id,
                         title,
-                        str(payload.get("task_type") or "general"),
+                        str(payload.get("task_type") or "review"),
                         str(payload.get("description") or "").strip(),
                         str(payload.get("priority") or "normal"),
                         str(payload.get("due_at") or "").strip(),
