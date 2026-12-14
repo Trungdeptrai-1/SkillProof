@@ -160,7 +160,7 @@ class RemoteProfileAdapter(RemoteSessionAdapter):
     def get_profile(self):
         data, error = self._send("PROFILE_GET")
         if error:
-            return RemoteActionResult(False, error)
+            return RemoteProfileResult(False, error, status="db_error")
         raw = (data or {}).get("profile")
         if raw is None:
             return RemoteProfileResult(True, "Chưa có hồ sơ.", None, "not_found")
@@ -217,13 +217,27 @@ class RemoteProfileAdapter(RemoteSessionAdapter):
             return RemoteProfileResult(False, f"Không thể ánh xạ hồ sơ: {exc}", None)
         return RemoteProfileResult(True, "Đã tải hồ sơ.", profile)
 
-    def create_profile(self, **kwargs):
-        return self.update_profile(**kwargs)
+    def create_profile(self, *args, **kwargs):
+        return self.update_profile(*args, **kwargs)
 
-    def update_profile(self, **kwargs):
-        data, error = self._send("PROFILE_SAVE", kwargs)
+    def update_profile(self, *args, **kwargs):
+        user = DesktopTcpSession.instance().get_user() or {}
+        fields = {
+            "candidate": ("headline", "bio", "portfolio_url", "years_experience"),
+            "company": ("company_name", "industry", "website", "description", "tax_code", "address"),
+            "expert": ("title", "bio", "specialization", "hourly_rate", "availability"),
+        }.get(user.get("role"))
+        if fields is None:
+            return RemoteProfileResult(False, "Vai trò này không có hồ sơ.", status="wrong_role")
+        if len(args) > len(fields) or any(key not in fields for key in kwargs):
+            return RemoteProfileResult(False, "Dữ liệu hồ sơ không hợp lệ.", status="invalid_input")
+        payload = dict(zip(fields, args))
+        if payload.keys() & kwargs.keys():
+            return RemoteProfileResult(False, "Dữ liệu hồ sơ bị trùng.", status="invalid_input")
+        payload.update(kwargs)
+        data, error = self._send("PROFILE_SAVE", payload)
         if error:
-            return RemoteProfileResult(False, error, None)
+            return RemoteProfileResult(False, error, status="db_error")
         return self.get_profile()
 
     def save_cv(self, source_file_path: str):
