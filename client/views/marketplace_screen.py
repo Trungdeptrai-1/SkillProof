@@ -261,7 +261,8 @@ class MarketplaceScreen(QWidget):
         actions.addWidget(button("Lưu", self._save_selected))
         actions.addWidget(button("Bỏ lưu", self._unsave_selected))
         actions.addStretch()
-        actions.addWidget(button("Ứng tuyển ngay", self._apply_selected, True))
+        self.apply_button = button("Ứng tuyển ngay", self._apply_selected, True)
+        actions.addWidget(self.apply_button)
         detail_layout.addLayout(actions)
         columns.addWidget(details_panel, 6)
         layout.addLayout(columns, 1)
@@ -810,6 +811,7 @@ class MarketplaceScreen(QWidget):
             self._load_sent_invites()
 
     def _load_jobs(self) -> None:
+        previous_id = selected_id(self.jobs_table)
         result = self.controller.browse_jobs(self.search.text(), self.location.text())
         if self._result(result):
             self._jobs = list(result.data)
@@ -835,8 +837,12 @@ class MarketplaceScreen(QWidget):
                 item.setSizeHint(QSize(240, 88))
             self.job_cards.blockSignals(False)
             if self._jobs:
-                self.job_cards.setCurrentRow(0)
+                index = next((i for i, job in enumerate(self._jobs) if job["id"] == previous_id), 0)
+                self.job_cards.setCurrentRow(index)
+                self._card_selected()
             else:
+                self.apply_button.setEnabled(False)
+                self.apply_button.setText("Ứng tuyển ngay")
                 self.job_heading.setText("Chưa có vị trí phù hợp")
                 self.job_subtitle.setText("Thử tìm kiếm với từ khóa hoặc địa điểm khác.")
                 self.details.clear()
@@ -851,6 +857,9 @@ class MarketplaceScreen(QWidget):
     def _job_selected(self) -> None:
         jid = selected_id(self.jobs_table)
         job = next((item for item in self._jobs if item["id"] == jid), None)
+        applied = bool(job and job.get("applied"))
+        self.apply_button.setEnabled(bool(job) and not applied)
+        self.apply_button.setText("Đã ứng tuyển" if applied else "Ứng tuyển ngay")
         if job:
             self.job_heading.setText(str(job.get("title") or "Vị trí tuyển dụng"))
             self.job_subtitle.setText(f"{job.get('company_name') or 'Doanh nghiệp'}  •  {job.get('location') or 'Chưa cập nhật địa điểm'}")
@@ -883,6 +892,9 @@ class MarketplaceScreen(QWidget):
         jid = selected_id(self.jobs_table)
         if jid is None:
             self.status.setText("Hãy chọn vị trí muốn ứng tuyển.")
+            return
+        if any(job["id"] == jid and job.get("applied") for job in self._jobs):
+            self.status.setText("Bạn đã nộp đơn vào vị trí tuyển dụng này rồi.")
             return
         if QMessageBox.question(self, "Xác nhận ứng tuyển", "Gửi đơn ứng tuyển cho vị trí đã chọn?") != QMessageBox.StandardButton.Yes:
             return
@@ -957,12 +969,16 @@ class MarketplaceScreen(QWidget):
         )
 
     def _load_positions(self) -> None:
+        previous_id = self.positions.currentData()
         result = self.controller.list_positions()
         self.positions.blockSignals(True)
         self.positions.clear()
         if result.success:
             for row in result.data:
                 self.positions.addItem(str(row["title"]), int(row["id"]))
+            index = self.positions.findData(previous_id)
+            if index >= 0:
+                self.positions.setCurrentIndex(index)
         self.positions.blockSignals(False)
         self.invite_position.clear()
         for index in range(self.positions.count()):
@@ -978,8 +994,10 @@ class MarketplaceScreen(QWidget):
             return
         result = self.controller.applicants(int(job_id))
         if self._result(result):
-            populate(self.applicants_table, list(result.data),
+            rows = list(result.data)
+            populate(self.applicants_table, rows,
                      ["id", "full_name", "headline", "status", "applied_at", "offer_response"])
+            self.status.setText(f"{self.positions.currentText()}: {len(rows)} hồ sơ ứng tuyển.")
 
     def _update_selected(self) -> None:
         application_id = selected_id(self.applicants_table)
