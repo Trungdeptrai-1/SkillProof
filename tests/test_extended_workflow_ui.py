@@ -645,7 +645,7 @@ def test_certificate_screen_respects_controller_permissions(qt_app, monkeypatch)
 
 
 def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_states(
-    qt_app, auth, candidate_user, monkeypatch, fresh_db
+    qt_app, tcp_login, candidate_user, monkeypatch, fresh_db
 ):
     import app.database.schema as schema
     from app.ui.main_window import MainWindow
@@ -653,10 +653,9 @@ def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_stat
 
     monkeypatch.setattr(schema, "is_first_run", lambda: False)
     monkeypatch.setattr(DashboardScreen, "_animate_in", lambda self: None)
-    login_result = auth.login(*candidate_user)
-    assert login_result.success
+    user = tcp_login(*candidate_user)
     window = MainWindow()
-    window._show_dashboard(login_result.user)
+    window._show_dashboard(user)
     dashboard = window._dashboard
 
     assessment_button = next(
@@ -703,7 +702,7 @@ def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_stat
 
     window._show_grading()
     assert window._grading_screen is None
-    auth.logout()
+    window.close()
     window._discard_extended_screens()
     if hasattr(dashboard, "_anim"):
         dashboard._anim.stop()
@@ -715,23 +714,22 @@ def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_stat
 
 
 def test_admin_dashboard_navigates_to_locked_certificate_management(
-    qt_app, auth, admin_user, monkeypatch
+    qt_app, tcp_login, admin_user, monkeypatch
 ):
     import app.database.schema as schema
     from app.ui.main_window import MainWindow
 
     monkeypatch.setattr(schema, "is_first_run", lambda: False)
-    login_result = auth.login(*admin_user)
-    assert login_result.success
+    user = tcp_login(*admin_user)
     window = MainWindow()
-    window._show_dashboard(login_result.user)
+    window._show_dashboard(user)
     window._dashboard._certificates_nav_button.click()
     assert window._stack.currentWidget() is window._certificate_screen
     assert window._certificate_controller is not None
     assert window._certificate_screen._issue_button.isEnabled()
     window._certificate_screen._back_button.click()
     assert window._stack.currentWidget() is window._dashboard
-    auth.logout()
+    window.close()
     window._discard_extended_screens()
     window.hide()
     window.deleteLater()
