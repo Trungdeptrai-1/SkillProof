@@ -354,6 +354,8 @@ def test_real_marketplace_screens_load_direct_invitations(live_tcp_server, monke
             "candidate_id": candidate_id, "message": "Welcome",
         })
         assert invitation.success, invitation.error
+        applied = candidate.send("MARKETPLACE_APPLY", {"session_token": candidate_token, "job_id": position.data["position_id"], "cover_letter": "Ready"})
+        assert applied.success, applied.error
 
         # Use actual TCP clients and tokens, not fabricated controller results.
         for role, client, token in (
@@ -373,10 +375,18 @@ def test_real_marketplace_screens_load_direct_invitations(live_tcp_server, monke
                 assert screen.received_table.rowCount() == 1
                 assert screen.received_table.item(0, 1).text() == "Marketplace UI Java"
                 assert screen.visibility.isChecked()
+                assert not screen.apply_button.isEnabled()
+                assert screen.apply_button.text() == "Đã ứng tuyển"
+                assert screen.apps_table.rowCount() == 1
+                assert screen.apps_table.item(0, 1).text() == "Marketplace UI Java"
             else:
                 assert screen.sent_table.rowCount() == 1
                 assert screen.positions.count() == 1
                 assert screen.positions.currentText() == "Marketplace UI Java"
+                assert screen.applicants_table.rowCount() == 1
+                assert screen.applicants_table.item(0, 1).text() == "Marketplace UI Candidate"
+                screen._load_positions()
+                assert screen.applicants_table.rowCount() == 1
     finally:
         for screen in screens:
             screen.close()
