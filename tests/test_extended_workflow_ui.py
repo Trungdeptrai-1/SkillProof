@@ -691,15 +691,13 @@ def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_stat
     window._candidate_special_assessments._back_button.click()
     assert window._stack.currentWidget() is dashboard
 
-    monitor_button = next(
-        button
+    assert not any(
+        button.text().strip().endswith("Giám sát phiên thi")
         for button in dashboard.findChildren(QPushButton)
-        if button.text().strip().endswith("Giám sát phiên thi")
     )
-    monitor_button.click()
-    assert window._stack.currentWidget() is window._exam_monitor
-    assert not window._exam_monitor._start_button.isEnabled()
-    window._exam_monitor._back_button.click()
+    window._show_extended_workflow("exam_monitor")
+    assert window._stack.currentWidget() is dashboard
+    assert window._exam_monitor is None
 
     interview_button = next(
         button
@@ -765,12 +763,16 @@ def test_candidate_exam_monitor_records_one_alert_without_submitting(qt_app, mon
     from PySide6.QtCore import Qt
     from client.views.candidate_assessment_screen import CandidateAssessmentScreen
     from client.views.recruitment_contracts import (
-        CandidateInvitation, ExamDetails, ExamQuestion, ExamOption, ListResult,
+        CandidateInvitation, ExamDetails, ExamQuestion, ExamOption, ListResult, ExamLoadResult,
     )
 
     class Exams:
         def list_invitations(self):
-            return ListResult(True)
+            return ListResult(True, (invitation,))
+
+        def get_exam(self, invite_id):
+            assert invite_id == invitation.id
+            return ExamLoadResult(True, exam)
 
     class Monitor(ExamMonitorControllerMock):
         def __init__(self):
@@ -789,25 +791,28 @@ def test_candidate_exam_monitor_records_one_alert_without_submitting(qt_app, mon
             return WorkflowActionResult(True)
 
     monitor = Monitor()
-    screen = CandidateAssessmentScreen(Exams(), monitor_controller=monitor)
     invitation = CandidateInvitation(12, "Company", "Developer", "Python", 30, "in_progress")
     exam = ExamDetails(12, "Python", 30, (
         ExamQuestion(1, "Question", (ExamOption(1, "A"), ExamOption(2, "B"))),
     ), session_id=42)
+    screen = CandidateAssessmentScreen(Exams(), monitor_controller=monitor)
     try:
-        screen._load_exam(invitation, exam)
+        screen._invitations_table.selectRow(0)
         monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
-        screen._monitor_button.click()
+        screen._open_selected_exam()
         assert monitor.calls == []
+        assert screen._exam is None
         monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
-        screen._monitor_button.click()
+        screen._open_selected_exam()
+        assert screen._submit_exam_button.isEnabled()
+        assert not hasattr(screen, "_monitor_button")
         screen._monitor_app_state(Qt.ApplicationState.ApplicationInactive)
         screen._monitor_app_state(Qt.ApplicationState.ApplicationHidden)
         screen._monitor_app_state(Qt.ApplicationState.ApplicationActive)
         screen._monitor_app_state(Qt.ApplicationState.ApplicationInactive)
-        screen._monitor_button.click()
+        screen._stop_monitor()
         assert monitor.calls == [("start", 42), ("focus", 42), ("focus", 42), ("stop", 42)]
-        assert screen._submit_exam_button.isEnabled()
+        assert not screen._submit_exam_button.isEnabled()
         assert not screen._submitted
     finally:
         screen.close()

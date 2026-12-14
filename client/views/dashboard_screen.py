@@ -68,8 +68,7 @@ ROLE_CONFIG: dict[str, dict] = {
             ("04", "Khám phá cơ hội",       "Tìm kiếm và ứng tuyển vị trí phù hợp"),
             ("05", "Lời mời làm bài",       "Nhận lời mời, làm bài thi và xem kết quả"),
             ("06", "Bài tự luận & Coding",  "Bài trả lời dài và lập trình"),
-            ("07", "Giám sát phiên thi",    "Trạng thái phiên và cảnh báo focus cục bộ"),
-            ("08", "Phỏng vấn",             "Lịch và trạng thái phỏng vấn"),
+            ("07", "Phỏng vấn",             "Lịch và trạng thái phỏng vấn"),
         ],
         "accent": "#2E7D32",
     },
@@ -107,7 +106,6 @@ ROLE_CONFIG: dict[str, dict] = {
 
 EXTENDED_WORKFLOW_ROUTES = {
     "Bài tự luận & Coding": "candidate_specialized",
-    "Giám sát phiên thi": "exam_monitor",
     "Ngân hàng câu hỏi": "question_bank",
     "Chấm bài tự luận/Coding": "manual_grading",
     "Phỏng vấn": "interviews",
@@ -256,7 +254,7 @@ class _Sidebar(QWidget):
                     ("TÌM VIỆC", ["Khám phá cơ hội", "Hồ sơ cá nhân"]),
                     ("ĐÁNH GIÁ NĂNG LỰC", [
                         "Lời mời làm bài", "Bài tự luận & Coding",
-                        "Giám sát phiên thi", "Phỏng vấn", "Chứng chỉ",
+                        "Phỏng vấn", "Chứng chỉ",
                     ]),
                 ],
                 "expert": [
@@ -619,7 +617,6 @@ class _ContentArea(QWidget):
                 "Khám phá cơ hội",
                 "Lời mời làm bài",
                 "Bài tự luận & Coding",
-                "Giám sát phiên thi",
                 "Phỏng vấn",
                 "Chứng chỉ",
             },

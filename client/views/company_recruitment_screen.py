@@ -496,7 +496,7 @@ class CompanyRecruitmentScreen(QWidget):
     def _build_monitor_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
-        notice = QLabel("Nhật ký phiên thi của doanh nghiệp. Cảnh báo mất focus chỉ là tín hiệu cần xem xét, không phải kết luận gian lận.")
+        notice = QLabel("Nhật ký phiên thi của doanh nghiệp. Cảnh báo mất focus hoặc gián đoạn chỉ là tín hiệu cần xem xét, không phải kết luận gian lận.")
         notice.setWordWrap(True)
         layout.addWidget(notice)
         refresh = QPushButton("Làm mới nhật ký")
@@ -523,6 +523,7 @@ class CompanyRecruitmentScreen(QWidget):
             return
         rows = (data or {}).get("rows", [])
         labels = {"focus_lost": "Rời cửa sổ ứng dụng", "timeout": "Hết thời gian",
+                  "monitor_interrupted": "Rời phiên thi trước khi nộp",
                   "camera_active": "Camera bật", "camera_disconnected": "Camera không khả dụng",
                   "camera_ended": "Camera tắt"}
         statuses = {"active": "Đang giám sát", "flagged": "Có cảnh báo",

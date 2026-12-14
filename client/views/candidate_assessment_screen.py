@@ -191,16 +191,10 @@ class CandidateAssessmentScreen(QWidget):
         self._exam_meta = QLabel("")
         self._exam_meta.setStyleSheet(f"color:{COLOR_TEXT_MUTED};")
         layout.addWidget(self._exam_meta)
-        monitor_bar = QHBoxLayout()
-        self._monitor_button = QPushButton("Bật giám sát phiên thi")
-        self._monitor_button.setStyleSheet(secondary_button_style(font_size=12))
-        self._monitor_button.clicked.connect(self._toggle_monitor)
-        self._monitor_notice = QLabel("Chưa bật giám sát")
-        monitor_bar.addWidget(self._monitor_button)
-        monitor_bar.addWidget(self._monitor_notice, 1)
-        layout.addLayout(monitor_bar)
-        self._monitor_button.setVisible(self._monitor_controller is not None)
+        self._monitor_notice = QLabel("")
+        self._monitor_notice.setWordWrap(True)
         self._monitor_notice.setVisible(self._monitor_controller is not None)
+        layout.addWidget(self._monitor_notice)
 
         # Thanh tiến độ
         self._progress_label = QLabel("Chưa có câu trả lời được lưu.")
@@ -455,6 +449,18 @@ class CandidateAssessmentScreen(QWidget):
         if invitation.status not in ("scheduled", "in_progress"):
             self._status.set_status("Lời mời này không thể mở bài thi.", "error")
             return
+        if self._monitor_controller is not None:
+            consent = QMessageBox.question(
+                self, "Xác nhận giám sát bài thi",
+                "Hệ thống sẽ tự động ghi nhận thời điểm rời cửa sổ SkillProof "
+                "và gián đoạn phiên thi để doanh nghiệp xem xét. Không ghi màn hình, "
+                "camera hoặc âm thanh. Bạn có thể không tham gia hoặc rời bài thi. "
+                "Bạn đồng ý bắt đầu/tiếp tục?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if consent != QMessageBox.StandardButton.Yes:
+                return
         self._stop_monitor()
         self._active_invitation = None
         self._exam = None
@@ -499,13 +505,15 @@ class CandidateAssessmentScreen(QWidget):
                 "Bài thi có câu hỏi hoặc phương án trả lời không hợp lệ.", "error"
             )
             return
+        if self._monitor_controller is not None and not self._start_monitor(exam.session_id):
+            return
         self._load_exam(invitation, exam)
 
     def _load_exam(
         self, invitation: CandidateInvitation, exam: ExamDetails
     ) -> None:
         self._monitor_alerts = 0
-        self._monitor_notice.setText("Chưa bật giám sát")
+        self._monitor_notice.setText("Giám sát tự động đang hoạt động." if self._monitor_session_id is not None else "")
         self._active_invitation = invitation
         self._exam = exam
         self._question_index = 0
@@ -704,36 +712,19 @@ class CandidateAssessmentScreen(QWidget):
             )
         )
 
-    def _toggle_monitor(self) -> None:
-        if self._monitor_session_id is not None:
-            self._stop_monitor()
-            return
-        if self._monitor_controller is None or self._exam is None or self._submitted:
-            return
-        session_id = self._exam.session_id
+    def _start_monitor(self, session_id) -> bool:
         if not session_id:
-            self._monitor_notice.setText("Không có mã phiên thi.")
-            return
-        consent = QMessageBox.question(
-            self, "Bật giám sát phiên thi",
-            "Khi bạn rời cửa sổ SkillProof, hệ thống sẽ ghi thời gian và loại sự kiện "
-            "về máy chủ để doanh nghiệp xem xét. Không ghi màn hình, camera hoặc âm thanh. "
-            "Cảnh báo không tự động kết luận gian lận. Bạn đồng ý?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if consent != QMessageBox.StandardButton.Yes:
-            return
+            self._status.set_status("Không có mã phiên thi để bắt đầu giám sát.", "error")
+            return False
         result = self._monitor_controller.start_monitoring(session_id)
         if not result.success:
-            self._monitor_notice.setText(result.message)
-            return
+            self._status.set_status(result.message or "Không thể bắt đầu giám sát.", "error")
+            return False
         self._monitor_session_id = session_id
         self._monitor_was_inactive = False
-        app = QApplication.instance()
-        app.applicationStateChanged.connect(self._monitor_app_state)
-        self._monitor_button.setText("Dừng giám sát")
-        self._monitor_notice.setText(f"Đang giám sát · {self._monitor_alerts} cảnh báo trong lượt này")
+        QApplication.instance().applicationStateChanged.connect(self._monitor_app_state)
+        self._monitor_notice.setText("Giám sát tự động đang hoạt động.")
+        return True
 
     def _monitor_app_state(self, state) -> None:
         if self._monitor_session_id is None or self._submission_in_progress:
@@ -751,7 +742,7 @@ class CandidateAssessmentScreen(QWidget):
         else:
             self._monitor_notice.setText(result.message)
 
-    def _stop_monitor(self) -> None:
+    def _stop_monitor(self, *, submitted: bool = False) -> None:
         session_id = self._monitor_session_id
         if session_id is None:
             return
@@ -760,10 +751,14 @@ class CandidateAssessmentScreen(QWidget):
         app = QApplication.instance()
         if app is not None:
             app.applicationStateChanged.disconnect(self._monitor_app_state)
+        if submitted:
+            self._monitor_notice.setText("Đã kết thúc giám sát cùng bài thi.")
+            return
         result = self._monitor_controller.stop_monitoring(session_id)
-        self._monitor_button.setText("Bật giám sát phiên thi")
+        self._set_exam_controls_enabled(False)
+        self._tabs.setCurrentWidget(self._invitations_tab)
         self._monitor_notice.setText(
-            f"Đã dừng giám sát · {self._monitor_alerts} cảnh báo trong lượt này"
+            "Đã rời phiên thi. Hãy mở lại lời mời để tiếp tục."
             if result.success else result.message
         )
 
@@ -773,7 +768,6 @@ class CandidateAssessmentScreen(QWidget):
         super().hideEvent(event)
 
     def _set_exam_controls_enabled(self, enabled: bool) -> None:
-        self._monitor_button.setEnabled(enabled and self._monitor_controller is not None)
         self._save_answer_button.setEnabled(enabled)
         self._submit_exam_button.setEnabled(enabled)
         self._previous_question.setEnabled(False)
@@ -824,7 +818,7 @@ class CandidateAssessmentScreen(QWidget):
             self._show_question(self._question_index)
             return
 
-        self._stop_monitor()
+        self._stop_monitor(submitted=True)
         self._submitted = True
         self._submitted_invitation_ids.add(self._active_invitation.id)
         self._set_exam_controls_enabled(False)
@@ -934,6 +928,7 @@ class CandidateAssessmentScreen(QWidget):
         self._status.set_status(result.message or "Đã tải kết quả.", "success")
 
     def _handle_back(self) -> None:
+        self._stop_monitor()
         if self._on_back_cb is not None:
             self._on_back_cb()
 

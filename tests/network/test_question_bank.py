@@ -95,7 +95,8 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
         call("candidate", "EXAM_SAVE_WRITTEN", invitation_id=invitation, question_id=coding["id"], answer="print(sum(map(int,input().split())))", programming_language="python")
         call("candidate", "EXAM_SUBMIT", invitation_id=invitation)
         logs = call("company", "MONITOR_COMPANY_LIST")["rows"]
-        assert len(logs) == 2 and all(r["monitor_status"] == "flagged" for r in logs)
+        assert len(logs) == 3 and all(r["monitor_status"] == "flagged" for r in logs)
+        assert sum(r["event_type"] == "monitor_interrupted" for r in logs) == 1
         call("candidate", "MONITOR_RECORD_EVENT", True, session_id=sid, event_type="focus_lost")
         call("candidate", "MONITOR_STOP", session_id=sid)
         rows = call("expert", "MANUAL_LIST_GRADING")["submissions"]

@@ -754,8 +754,14 @@ def handle_monitor_action(
             if owned is None:
                 return {}, "Phiên thi không thuộc ứng viên."
             if action == "MONITOR_STOP":
+                proctor = repo.get_exam_proctoring_session(session_id, session.user_id)
+                if owned["status"] == "in_progress" and proctor is not None and proctor.status == "active":
+                    repo.record_exam_session_event(
+                        session_id, session.user_id, "monitor_interrupted",
+                        is_violation=True, details={},
+                    )
                 repo.finish_exam_proctoring_session(session_id, session.user_id)
-                return {"message": "Đã dừng giám sát; bài thi không bị nộp."}, None
+                return {"message": "Đã ghi nhận kết thúc hoặc gián đoạn giám sát; bài thi không bị nộp."}, None
             if owned["status"] != "in_progress":
                 return {}, "Phiên thi không còn hoạt động."
             if action == "MONITOR_START":

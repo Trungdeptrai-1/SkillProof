@@ -418,7 +418,6 @@ class MainWindow(QMainWindow):
     def _show_extended_workflow(self, route: str) -> None:
         routes = {
             "candidate_specialized": self._show_candidate_special_assessments,
-            "exam_monitor": self._show_exam_monitor,
             "manual_grading": self._show_grading,
             "question_bank": self._show_question_bank,
             "interviews": self._show_interviews,
