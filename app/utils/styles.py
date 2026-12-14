@@ -228,3 +228,92 @@ CARD_STYLE = f"""
 STATUS_SUCCESS_STYLE = f"color: {COLOR_SUCCESS}; font-size: 12px;"
 STATUS_ERROR_STYLE   = f"color: {COLOR_ERROR};   font-size: 12px;"
 STATUS_WARNING_STYLE = f"color: {COLOR_WARNING}; font-size: 12px;"
+
+
+# ── Empty state (trang không có dữ liệu) ─────────────────────────────────────
+# Chuẩn Enterprise: tiêu đề + mô tả + gợi ý thao tác, KHÔNG có dữ liệu giả.
+EMPTY_STATE_STYLE = f"""
+    QFrame#EmptyState {{
+        background: {COLOR_WHITE};
+        border: 1px solid {COLOR_LIGHT_GRAY};
+        border-radius: 14px;
+    }}
+    QLabel#EmptyStateIcon {{
+        background: transparent;
+        border: none;
+        font-size: 42px;
+        color: {COLOR_TEXT_MUTED};
+    }}
+    QLabel#EmptyStateTitle {{
+        background: transparent;
+        border: none;
+        color: {COLOR_NAVY_DARK};
+        font-size: 16px;
+        font-weight: 700;
+    }}
+    QLabel#EmptyStateDescription {{
+        background: transparent;
+        border: none;
+        color: {COLOR_TEXT_MUTED};
+        font-size: 13px;
+    }}
+"""
+
+
+def empty_state_style() -> str:
+    """QSS cho empty-state container. Dùng cùng objectName ở trên."""
+    return EMPTY_STATE_STYLE
+
+
+# ── Page header (tiêu đề trang chuẩn) ─────────────────────────────────────────
+PAGE_HEADER_STYLE = f"""
+    QFrame#PageHeader {{
+        background: {COLOR_WHITE};
+        border: 1px solid {COLOR_LIGHT_GRAY};
+        border-radius: 12px;
+    }}
+    QLabel#PageHeaderTitle {{
+        background: transparent;
+        border: none;
+        color: {COLOR_NAVY_DARK};
+        font-size: 20px;
+        font-weight: 700;
+    }}
+    QLabel#PageHeaderSubtitle {{
+        background: transparent;
+        border: none;
+        color: {COLOR_TEXT_MUTED};
+        font-size: 13px;
+    }}
+"""
+
+
+# ── Metric / Stat card (thẻ số liệu) ─────────────────────────────────────────
+STAT_CARD_STYLE = f"""
+    QFrame#StatCard {{
+        background: {COLOR_WHITE};
+        border: 1px solid {COLOR_LIGHT_GRAY};
+        border-radius: 12px;
+    }}
+    QLabel#StatCardTitle {{
+        background: transparent;
+        border: none;
+        color: {COLOR_TEXT_MUTED};
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1px;
+    }}
+    QLabel#StatCardValue {{
+        background: transparent;
+        border: none;
+        color: {COLOR_NAVY_DARK};
+        font-size: 32px;
+        font-weight: 700;
+    }}
+    QLabel#StatCardDetail {{
+        background: transparent;
+        border: none;
+        color: {COLOR_TEXT_MUTED};
+        font-size: 11px;
+    }}
+"""

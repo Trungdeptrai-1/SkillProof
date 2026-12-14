@@ -36,6 +36,11 @@ data/
 *.sqlite
 *.sqlite3
 
+# ── Demo database nhóm (tổng hợp, không dữ liệu thật) ───────────────────────
+# Mặc định KHÔNG commit — thành viên tự tạo bằng setup_team_demo.py
+# Nếu muốn commit snapshot đã xác minh, bỏ dấu # dòng dưới:
+# !demo/team/skillproof_team.db
+
 # ── Giữ các thư mục trống trong Git ─────────────────────────────────────────
 !**/.gitkeep
 

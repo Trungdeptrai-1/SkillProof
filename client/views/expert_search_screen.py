@@ -183,36 +183,80 @@ class ExpertSearchScreen(QWidget):
     def _make_expert_card(self, expert: ExpertSearchResult) -> QFrame:
         card = QFrame()
         card.setObjectName("UiPanel_card")
-        card.setStyleSheet(f"""QFrame#UiPanel_card{{background:{COLOR_WHITE};border-radius:12px;border:1px solid {COLOR_LIGHT_GRAY};}}""")
-        cl = QHBoxLayout(card); cl.setContentsMargins(20, 16, 20, 16); cl.setSpacing(16)
+        card.setStyleSheet(f"""QFrame#UiPanel_card{{background:{COLOR_WHITE};
+            border-radius:12px;border:1px solid {COLOR_LIGHT_GRAY};}}
+            QFrame#UiPanel_card:hover{{border:1px solid #A8C4E0;}}""")
+        cl = QHBoxLayout(card)
+        cl.setContentsMargins(20, 16, 20, 16)
+        cl.setSpacing(16)
+
         # Avatar placeholder
-        av = QWidget(); av.setFixedSize(48, 48)
-        av.setStyleSheet(f"background:{COLOR_ACCENT};border-radius:24px;")
-        avl = QVBoxLayout(av); avl.setContentsMargins(0,0,0,0)
-        ai = QLabel("🏆"); ai.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ai.setStyleSheet("font-size:20px;background:transparent;"); avl.addWidget(ai)
-        cl.addWidget(av)
-        # Info
-        info = QVBoxLayout(); info.setSpacing(2)
-        title_row = QHBoxLayout(); title_row.setSpacing(8)
-        title_row.addWidget(self._lbl(expert.title, size=14, bold=True))
+        av = QWidget()
+        av.setFixedSize(52, 52)
+        av.setStyleSheet(
+            f"background:#E8F0FB;border-radius:26px;"
+        )
+        avl = QVBoxLayout(av)
+        avl.setContentsMargins(0, 0, 0, 0)
+        ai = QLabel("🏆")
+        ai.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ai.setStyleSheet("font-size:22px;background:transparent;")
+        avl.addWidget(ai)
+        cl.addWidget(av, 0, Qt.AlignmentFlag.AlignTop)
+
+        # Info column
+        info = QVBoxLayout()
+        info.setSpacing(3)
+
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        title_lbl = self._lbl(expert.title, size=14, bold=True)
+        title_row.addWidget(title_lbl)
         if expert.is_verified:
-            vb = QLabel("✅ Đã xác minh")
-            vb.setStyleSheet(f"color:{COLOR_SUCCESS};font-size:11px;")
+            vb = QLabel("✓ Đã xác minh")
+            vb.setStyleSheet(
+                f"color:{COLOR_SUCCESS};font-size:11px;"
+                "background:#EAF9F0;border-radius:4px;padding:2px 7px;"
+            )
             title_row.addWidget(vb)
-        title_row.addStretch(); info.addLayout(title_row)
+        title_row.addStretch()
+        info.addLayout(title_row)
+
         if expert.specialization:
-            info.addWidget(self._lbl(expert.specialization, size=12, color=COLOR_TEXT_MUTED))
-        rate_avail = f"{expert.hourly_rate_display}  •  {expert.availability}"
-        info.addWidget(self._lbl(rate_avail, size=12, color=COLOR_TEXT_MUTED))
-        cl.addLayout(info)
-        cl.addStretch()
+            spec_lbl = self._lbl(expert.specialization, size=12,
+                                 color="#2563A6")
+            info.addWidget(spec_lbl)
+
+        # Có thể có bio nếu ExpertSearchResult cung cấp
+        bio_text = getattr(expert, "bio", "")
+        if bio_text:
+            bio_lbl = self._lbl(bio_text, size=12, color=COLOR_TEXT_MUTED)
+            info.addWidget(bio_lbl)
+
+        meta_parts = []
+        if expert.hourly_rate_display:
+            meta_parts.append(expert.hourly_rate_display)
+        if expert.availability:
+            meta_parts.append(expert.availability)
+        if meta_parts:
+            meta_lbl = self._lbl(
+                "  •  ".join(meta_parts), size=12, color=COLOR_TEXT_MUTED
+            )
+            info.addWidget(meta_lbl)
+
+        cl.addLayout(info, 1)
+
         # Invite button
         inv_btn = QPushButton("Mời hợp tác")
-        inv_btn.setFixedHeight(38); inv_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        inv_btn.setFixedHeight(38)
+        inv_btn.setFixedWidth(130)
+        inv_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         inv_btn.setStyleSheet(primary_button_style(font_size=12, padding="8px 16px"))
-        inv_btn.clicked.connect(lambda _, ep=expert.profile_id: self._on_invite(ep, inv_btn))
-        cl.addWidget(inv_btn); return card
+        inv_btn.clicked.connect(
+            lambda _, ep=expert.profile_id: self._on_invite(ep, inv_btn)
+        )
+        cl.addWidget(inv_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        return card
 
     def _on_invite(self, expert_profile_id: int, btn: QPushButton) -> None:
         btn.setEnabled(False); btn.setText("Đang gửi...")
@@ -237,12 +281,21 @@ class ExpertSearchScreen(QWidget):
         if callable(self._on_view_contracts_cb): self._on_view_contracts_cb()
 
     def _animate_in(self):
+        if not self.isVisible():
+            return
         self._eff = QGraphicsOpacityEffect(self); self.setGraphicsEffect(self._eff)
         self._eff.setOpacity(0.0)
         self._anim = QPropertyAnimation(self._eff, b"opacity")
         self._anim.setDuration(400); self._anim.setStartValue(0.0)
         self._anim.setEndValue(1.0); self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.start()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        animation = getattr(self, "_anim", None)
+        if animation is not None:
+            animation.stop()
+            animation.deleteLater()
+        super().closeEvent(event)
 
     def refresh(self) -> None:
         self._on_search()

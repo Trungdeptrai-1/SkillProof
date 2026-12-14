@@ -246,10 +246,11 @@ def test_admin_dashboard_routes_and_admin_features_use_real_controller(
     assert isinstance(window._dashboard, AdminDashboardScreen)
     assert (
         "Tổng chưa xóa: 4"
-        in window._dashboard._users_statistics_label.text()
+        in window._dashboard._users_detail.text()
+        or window._dashboard._users_value.text() == "4"
     )
-    assert "Candidate: 1" in window._dashboard._profiles_statistics_label.text()
-    assert "Tổng: 1" in window._dashboard._skills_statistics_label.text()
+    assert "Ứng viên: 1" in window._dashboard._profiles_detail.text()
+    assert window._dashboard._skills_value.text() == "1"
 
     window._dashboard._users_card_button.click()
     users = window._user_management
@@ -315,7 +316,7 @@ def test_admin_dashboard_routes_and_admin_features_use_real_controller(
     assert "Đã ngừng sử dụng kỹ năng" in skills._status_label.text()
     skills._back_button.click()
     window._dashboard._refresh_statistics_button.click()
-    assert "Tổng: 2" in window._dashboard._skills_statistics_label.text()
+    assert window._dashboard._skills_value.text() == "2"
 
     auth.logout()
     company_login = auth.login(*company_credentials)

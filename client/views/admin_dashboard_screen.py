@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -114,8 +115,18 @@ class AdminDashboardScreen(QWidget):
         layout.setSpacing(0)
         layout.addWidget(self._build_sidebar())
 
+        # ── Scroll area bao ngoài content ─────────────────────────────────────
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet(f"QScrollArea{{background:{COLOR_OFF_WHITE};}}")
+
         content = QWidget()
-        content.setStyleSheet(f"background:{COLOR_OFF_WHITE};")
+        content.setObjectName("AdminContent")
+        content.setStyleSheet(
+            f"QWidget#AdminContent{{background:{COLOR_OFF_WHITE};}}"
+        )
         content_layout = QVBoxLayout(content)
         content_layout.setContentsMargins(32, 28, 32, 28)
         content_layout.setSpacing(16)
@@ -161,14 +172,14 @@ class AdminDashboardScreen(QWidget):
 
         statistics = QHBoxLayout()
         statistics.setSpacing(16)
-        users_statistics, self._users_statistics_label = self._statistics_card(
-            "Tài khoản"
+        users_statistics, self._users_value, self._users_detail = (
+            self._statistics_card("TÀI KHOẢN", "Tổng chưa xóa")
         )
-        profiles_statistics, self._profiles_statistics_label = (
-            self._statistics_card("Hồ sơ")
+        profiles_statistics, self._profiles_value, self._profiles_detail = (
+            self._statistics_card("HỒ SƠ", "Tổng hồ sơ")
         )
-        skills_statistics, self._skills_statistics_label = self._statistics_card(
-            "Kỹ năng"
+        skills_statistics, self._skills_value, self._skills_detail = (
+            self._statistics_card("KỸ NĂNG", "Tổng kỹ năng")
         )
         statistics.addWidget(users_statistics)
         statistics.addWidget(profiles_statistics)
@@ -211,7 +222,9 @@ class AdminDashboardScreen(QWidget):
         )
         content_layout.addWidget(note)
         content_layout.addStretch()
-        layout.addWidget(content, stretch=1)
+
+        scroll.setWidget(content)
+        layout.addWidget(scroll, stretch=1)
         self.refresh_statistics()
 
     def _build_sidebar(self) -> QWidget:
@@ -311,26 +324,57 @@ class AdminDashboardScreen(QWidget):
         return card, button
 
     @staticmethod
-    def _statistics_card(title: str) -> tuple[QFrame, QLabel]:
+    def _statistics_card(
+        title: str,
+        primary_label: str = "Tổng",
+    ) -> tuple[QFrame, QLabel, QLabel]:
+        """Metric card chuẩn: số lớn ở trên, mô tả chi tiết ở dưới.
+
+        Returns (card, primary_value_label, detail_label).
+        primary_value_label hiển thị con số lớn — 28px, đậm.
+        detail_label hiển thị các con số phụ — 12px, muted.
+        """
         card = QFrame()
         card.setObjectName("AdminMetricCard")
-        card.setMinimumHeight(130)
+        card.setMinimumHeight(150)
         card.setStyleSheet(
-            f"QFrame#AdminMetricCard {{ background:{COLOR_WHITE};border:1px solid {COLOR_LIGHT_GRAY};"
-            "border-radius:14px; }"
+            f"QFrame#AdminMetricCard {{ background:{COLOR_WHITE};"
+            f"border:1px solid {COLOR_LIGHT_GRAY};border-radius:14px; }}"
         )
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(6)
+
         title_label = QLabel(title)
         title_label.setStyleSheet(
-            f"color:{COLOR_NAVY_DARK};font-size:15px;font-weight:700;"
+            "color:#2563A6;background:transparent;"
+            "font-size:11px;font-weight:700;letter-spacing:1px;"
         )
-        value_label = QLabel("Đang tải...")
-        value_label.setWordWrap(True)
-        value_label.setStyleSheet(f"color:{COLOR_TEXT_MUTED};font-size:12px;")
         layout.addWidget(title_label)
-        layout.addWidget(value_label, stretch=1)
-        return card, value_label
+
+        primary_value_label = QLabel("—")
+        primary_value_label.setStyleSheet(
+            f"color:{COLOR_NAVY_DARK};background:transparent;"
+            "font-size:32px;font-weight:700;"
+        )
+        layout.addWidget(primary_value_label)
+
+        # Hàng label tổng ở dưới số
+        primary_caption = QLabel(primary_label)
+        primary_caption.setStyleSheet(
+            f"color:{COLOR_TEXT_MUTED};background:transparent;font-size:11px;"
+        )
+        layout.addWidget(primary_caption)
+
+        layout.addSpacing(4)
+
+        detail_label = QLabel("")
+        detail_label.setWordWrap(True)
+        detail_label.setStyleSheet(
+            "color:#66768B;background:transparent;font-size:11px;"
+        )
+        layout.addWidget(detail_label, stretch=1)
+        return card, primary_value_label, detail_label
 
     def refresh_statistics(self) -> None:
         if self._controller is None:
@@ -347,20 +391,27 @@ class AdminDashboardScreen(QWidget):
             return
 
         statistics = result.statistics
-        self._users_statistics_label.setText(
-            f"Tổng chưa xóa: {statistics.total_users} | Đang hoạt động: "
-            f"{statistics.active_users} | Đã khóa: {statistics.inactive_users} "
-            f"| Đã xóa: {statistics.deleted_users}"
+        self._users_value.setText(str(statistics.total_users))
+        self._users_detail.setText(
+            f"Đang hoạt động: {statistics.active_users}\n"
+            f"Đã khóa: {statistics.inactive_users}\n"
+            f"Đã xóa: {statistics.deleted_users}"
         )
-        self._profiles_statistics_label.setText(
-            f"Candidate: {statistics.candidate_profiles} | "
-            f"Company: {statistics.company_profiles} | "
-            f"Expert: {statistics.expert_profiles}"
+        total_profiles = (
+            statistics.candidate_profiles
+            + statistics.company_profiles
+            + statistics.expert_profiles
         )
-        self._skills_statistics_label.setText(
-            f"Tổng: {statistics.total_skills} | Đang dùng: "
-            f"{statistics.active_skills} | Ngừng dùng: "
-            f"{statistics.inactive_skills}"
+        self._profiles_value.setText(str(total_profiles))
+        self._profiles_detail.setText(
+            f"Ứng viên: {statistics.candidate_profiles}\n"
+            f"Doanh nghiệp: {statistics.company_profiles}\n"
+            f"Chuyên gia: {statistics.expert_profiles}"
+        )
+        self._skills_value.setText(str(statistics.total_skills))
+        self._skills_detail.setText(
+            f"Đang dùng: {statistics.active_skills}\n"
+            f"Ngừng dùng: {statistics.inactive_skills}"
         )
         self._statistics_status.setStyleSheet(
             f"color:{COLOR_TEXT_MUTED};font-size:12px;"

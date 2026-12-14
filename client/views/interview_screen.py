@@ -10,12 +10,15 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDateTimeEdit,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QPlainTextEdit,
+    QScrollArea,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -37,6 +40,9 @@ class InterviewScreen(QWidget):
         role: str,
         controller: InterviewController | None = None,
         parent: QWidget | None = None,
+        # TCP video call support (opt-in — không bắt buộc, không phá giao diện cũ)
+        tcp_client: object | None = None,
+        session_token: str = "",
     ) -> None:
         super().__init__(parent)
         self._role = role
@@ -44,6 +50,10 @@ class InterviewScreen(QWidget):
         self._on_back_cb: Callable[[], None] | None = None
         self._interviews: dict[int, InterviewEntry] = {}
         self._selected: InterviewEntry | None = None
+        # TCP video call
+        self._tcp_client     = tcp_client
+        self._session_token  = session_token
+        self._video_screen   = None   # VideoCallScreen instance khi đang gọi
         self.setStyleSheet(f"background:{COLOR_OFF_WHITE};")
         self._build_ui()
         if controller is None:
@@ -72,10 +82,17 @@ class InterviewScreen(QWidget):
         )
         self._status = StatusBanner()
         layout.addWidget(self._status)
+        toolbar = QHBoxLayout()
         self._refresh_button = QPushButton("Tải lịch")
         self._refresh_button.setStyleSheet(secondary_button_style(font_size=12))
         self._refresh_button.clicked.connect(self.refresh)
-        layout.addWidget(self._refresh_button, alignment=Qt.AlignmentFlag.AlignRight)
+        toolbar.addStretch()
+        toolbar.addWidget(self._refresh_button)
+        layout.addLayout(toolbar)
+
+        # ── Splitter dọc: danh sách (trên) | chi tiết có cuộn (dưới) ────────
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setHandleWidth(6)
 
         self._table = QTableWidget(0, 4)
         self._table.setHorizontalHeaderLabels(
@@ -83,44 +100,106 @@ class InterviewScreen(QWidget):
         )
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self._table.setMinimumHeight(120)
         self._table.itemSelectionChanged.connect(self._selection_changed)
-        layout.addWidget(self._table, stretch=1)
+        splitter.addWidget(self._table)
 
+        # ── Vùng chi tiết ────────────────────────────────────────────────────
+        detail_container = QWidget()
+        detail_lay = QVBoxLayout(detail_container)
+        detail_lay.setContentsMargins(0, 8, 0, 0)
+        detail_lay.setSpacing(10)
+
+        # Liên kết họp + nút tham gia
+        link_card = QFrame()
+        link_card.setObjectName("InterviewLinkCard")
+        link_card.setStyleSheet(
+            "QFrame#InterviewLinkCard{background:white;"
+            "border:1px solid #DCE3EB;border-radius:8px;}"
+        )
+        link_lay = QHBoxLayout(link_card)
+        link_lay.setContentsMargins(14, 10, 14, 10)
         self._meeting_link = QLabel("Liên kết họp ngoài: chưa có dữ liệu.")
         self._meeting_link.setWordWrap(True)
-        meeting_row = QHBoxLayout()
-        meeting_row.addWidget(self._meeting_link, stretch=1)
+        link_lay.addWidget(self._meeting_link, 1)
         self._join_button = QPushButton("Tham gia phỏng vấn")
         self._join_button.setStyleSheet(secondary_button_style(font_size=12))
         self._join_button.clicked.connect(self._join_meeting)
-        meeting_row.addWidget(self._join_button)
-        layout.addLayout(meeting_row)
-        self._schedule_section = QWidget()
-        schedule_form = QFormLayout(self._schedule_section)
+        link_lay.addWidget(self._join_button)
+
+        # Nút Video Call nội bộ (TCP-based) — luôn visible, kết nối khi cần
+        self._btn_video_call = QPushButton("🎥  Gọi video nội bộ")
+        self._btn_video_call.setStyleSheet(
+            "QPushButton{background:#1A5276;color:white;border:none;"
+            "border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;}"
+            "QPushButton:hover{background:#1F618D;}"
+            "QPushButton:disabled{background:#E8EDF4;color:#6B7F99;}"
+        )
+        self._btn_video_call.clicked.connect(self._start_video_call)
+        self._btn_video_call.setEnabled(False)   # enable khi chọn lịch valid
+        self._btn_video_call.setVisible(True)    # luôn hiển thị
+        link_lay.addWidget(self._btn_video_call)
+        detail_lay.addWidget(link_card)
+
+        # Company: tạo lịch mới (chỉ hiển thị khi role == "company")
+        self._schedule_section = QFrame()
+        self._schedule_section.setObjectName("ScheduleCard")
+        self._schedule_section.setStyleSheet(
+            "QFrame#ScheduleCard{background:white;"
+            "border:1px solid #DCE3EB;border-radius:8px;}"
+        )
+        sc_lay = QVBoxLayout(self._schedule_section)
+        sc_lay.setContentsMargins(16, 12, 16, 12)
+        sc_lay.setSpacing(8)
+        sc_title = QLabel("Đặt lịch phỏng vấn mới")
+        sc_title.setStyleSheet("font-size:13px;font-weight:600;color:#132D4D;")
+        sc_lay.addWidget(sc_title)
+        sc_note = QLabel(
+            "Nhập ID ứng viên và chuyên gia từ trang Hồ sơ ứng tuyển "
+            "hoặc Hợp đồng chuyên môn."
+        )
+        sc_note.setWordWrap(True)
+        sc_note.setStyleSheet("font-size:11px;color:#66768B;")
+        sc_lay.addWidget(sc_note)
+        schedule_form = QFormLayout()
+        schedule_form.setSpacing(8)
         self._candidate_id = QSpinBox()
         self._candidate_id.setRange(1, 2147483647)
+        self._candidate_id.setToolTip(
+            "ID ứng viên — xem trong tab Hồ sơ ứng tuyển"
+        )
         self._expert_id = QSpinBox()
         self._expert_id.setRange(0, 2147483647)
         self._expert_id.setSpecialValueText("Không chỉ định")
+        self._expert_id.setToolTip(
+            "ID chuyên gia — xem trong tab Hợp đồng (0 = không có)"
+        )
         self._interview_title = QLineEdit()
-        self._interview_title.setPlaceholderText("Ví dụ: Phỏng vấn kỹ thuật")
+        self._interview_title.setPlaceholderText("Ví dụ: Phỏng vấn kỹ thuật vòng 1")
         self._scheduled_at = QDateTimeEdit()
         self._scheduled_at.setCalendarPopup(True)
-        self._scheduled_at.setDateTime(
-            QDateTime.currentDateTime().addDays(1)
-        )
+        self._scheduled_at.setDateTime(QDateTime.currentDateTime().addDays(1))
         self._schedule_button = QPushButton("Tạo lịch phỏng vấn")
         self._schedule_button.setStyleSheet(secondary_button_style(font_size=12))
         self._schedule_button.clicked.connect(self._schedule_interview)
-        schedule_form.addRow("Candidate ID", self._candidate_id)
-        schedule_form.addRow("Expert ID (đã ký hợp đồng)", self._expert_id)
-        schedule_form.addRow("Tiêu đề", self._interview_title)
-        schedule_form.addRow("Thời gian", self._scheduled_at)
-        schedule_form.addRow(self._schedule_button)
-        layout.addWidget(self._schedule_section)
+        schedule_form.addRow("ID ứng viên:", self._candidate_id)
+        schedule_form.addRow("ID chuyên gia (tùy chọn):", self._expert_id)
+        schedule_form.addRow("Tiêu đề:", self._interview_title)
+        schedule_form.addRow("Thời gian:", self._scheduled_at)
+        schedule_form.addRow("", self._schedule_button)
+        sc_lay.addLayout(schedule_form)
+        detail_lay.addWidget(self._schedule_section)
 
-        self._status_section = QWidget()
-        status_row = QHBoxLayout(self._status_section)
+        # Cập nhật trạng thái (company + expert)
+        self._status_section = QFrame()
+        self._status_section.setObjectName("StatusCard")
+        self._status_section.setStyleSheet(
+            "QFrame#StatusCard{background:white;"
+            "border:1px solid #DCE3EB;border-radius:8px;}"
+        )
+        st_lay = QHBoxLayout(self._status_section)
+        st_lay.setContentsMargins(14, 10, 14, 10)
+        st_lay.addWidget(QLabel("Chuyển trạng thái:"))
         self._next_status = QComboBox()
         for label, status in (
             ("Đang diễn ra", "in_progress"),
@@ -129,61 +208,98 @@ class InterviewScreen(QWidget):
             ("Ứng viên vắng mặt", "no_show"),
         ):
             self._next_status.addItem(label, status)
-        self._update_status_button = QPushButton("Cập nhật trạng thái")
-        self._update_status_button.setStyleSheet(
-            secondary_button_style(font_size=12)
-        )
+        self._update_status_button = QPushButton("Cập nhật")
+        self._update_status_button.setStyleSheet(secondary_button_style(font_size=12))
         self._update_status_button.clicked.connect(self._update_status)
-        status_row.addWidget(self._next_status)
-        status_row.addWidget(self._update_status_button)
-        layout.addWidget(self._status_section)
-        self._evaluation_label = QLabel("Ghi chú đánh giá")
-        self._evaluation_notes = QPlainTextEdit()
-        self._evaluation_notes.setPlaceholderText(
-            "Nhập ghi chú đánh giá sau buổi phỏng vấn."
+        st_lay.addWidget(self._next_status, 1)
+        st_lay.addWidget(self._update_status_button)
+        detail_lay.addWidget(self._status_section)
+
+        # Expert: đánh giá
+        self._evaluation_section = QFrame()
+        self._evaluation_section.setObjectName("EvalCard")
+        self._evaluation_section.setStyleSheet(
+            "QFrame#EvalCard{background:white;"
+            "border:1px solid #DCE3EB;border-radius:8px;}"
         )
-        self._evaluation_notes.setMaximumHeight(120)
-        layout.addWidget(self._evaluation_label)
-        layout.addWidget(self._evaluation_notes)
+        ev_lay = QVBoxLayout(self._evaluation_section)
+        ev_lay.setContentsMargins(16, 12, 16, 12)
+        ev_lay.setSpacing(8)
+        ev_title = QLabel("Ghi chú đánh giá (chuyên gia)")
+        ev_title.setStyleSheet("font-size:13px;font-weight:600;color:#132D4D;")
+        ev_lay.addWidget(ev_title)
+        self._evaluation_notes = QPlainTextEdit()
+        self._evaluation_notes.setPlaceholderText("Nhập nhận xét sau buổi phỏng vấn.")
+        self._evaluation_notes.setMinimumHeight(90)
+        ev_lay.addWidget(self._evaluation_notes)
+        # Điểm 4 tiêu chí
         self._scores: list[QSpinBox] = []
         self._score_section = QWidget()
         score_row = QHBoxLayout(self._score_section)
-        for label in (
-            "Kỹ thuật",
-            "Giao tiếp",
-            "Giải quyết vấn đề",
-            "Tổng thể",
-        ):
-            score_row.addWidget(QLabel(label))
-            score = QSpinBox()
-            score.setRange(1, 5)
-            score.setValue(3)
-            self._scores.append(score)
-            score_row.addWidget(score)
-        layout.addWidget(self._score_section)
+        score_row.setContentsMargins(0, 0, 0, 0)
+        for criterion in ("Kỹ thuật", "Giao tiếp", "Giải quyết vấn đề", "Tổng thể"):
+            lbl = QLabel(criterion)
+            lbl.setStyleSheet("font-size:11px;color:#66768B;")
+            sp = QSpinBox()
+            sp.setRange(1, 5)
+            sp.setValue(3)
+            sp.setFixedWidth(55)
+            self._scores.append(sp)
+            score_row.addWidget(lbl)
+            score_row.addWidget(sp)
+            score_row.addSpacing(8)
+        score_row.addStretch()
+        ev_lay.addWidget(self._score_section)
         self._save_button = QPushButton("Lưu ghi chú")
         self._save_button.setStyleSheet(secondary_button_style(font_size=12))
         self._save_button.clicked.connect(self._save_evaluation)
-        layout.addWidget(self._save_button, alignment=Qt.AlignmentFlag.AlignRight)
+        ev_lay.addWidget(self._save_button, 0, Qt.AlignmentFlag.AlignRight)
+        detail_lay.addWidget(self._evaluation_section)
+        detail_lay.addStretch()
+
+        detail_scroll = QScrollArea()
+        detail_scroll.setWidgetResizable(True)
+        detail_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        detail_scroll.setWidget(detail_container)
+        splitter.addWidget(detail_scroll)
+
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([220, 400])
+        layout.addWidget(splitter, 1)
+
+        # ── Trạng thái nút theo role ──────────────────────────────────────────
         self._refresh_button.setEnabled(self._controller is not None)
         self._save_button.setEnabled(False)
         self._join_button.setEnabled(False)
         self._join_button.setVisible(self._role in {"candidate", "company", "expert"})
+
         if self._role == "candidate":
             self._schedule_section.hide()
-            self._evaluation_label.hide()
+            self._evaluation_section.hide()
+            # Ẩn trực tiếp từng widget con: Qt isHidden() chỉ phản ánh
+            # hide() tường minh trên chính widget đó, không kế thừa từ cha.
             self._evaluation_notes.hide()
             self._save_button.hide()
-            self._score_section.hide()
             self._status_section.hide()
-        else:
-            self._schedule_section.setVisible(self._role == "company")
-            self._score_section.setVisible(self._role == "expert")
-            self._evaluation_label.setVisible(self._role == "expert")
-            self._evaluation_notes.setVisible(self._role == "expert")
-            self._save_button.setVisible(self._role == "expert")
+        elif self._role == "company":
+            self._schedule_section.show()
+            self._status_section.show()
+            self._evaluation_section.hide()
+            self._evaluation_notes.hide()
+            self._save_button.hide()
+        else:  # expert
+            self._schedule_section.hide()
+            self._status_section.show()
+            self._evaluation_section.show()
+
+        # Chỉ ẩn/hiện score_section dựa trên role
+        self._score_section.setVisible(self._role == "expert")
         self._schedule_button.setEnabled(self._controller is not None)
         self._update_status_button.setEnabled(False)
+
+        # Alias cho backward compat với _show_interview
+        self._evaluation_label = ev_title
 
     def refresh(self) -> None:
         if self._controller is None:
@@ -242,12 +358,24 @@ class InterviewScreen(QWidget):
             self._meeting_link.setText(
                 f"Liên kết họp ngoài: {item.meeting_url or 'Chưa được cung cấp.'}"
             )
-        self._evaluation_notes.setPlainText(item.evaluation_notes)
+        # Ghi chú đánh giá là dữ liệu nội bộ của expert: chỉ nạp vào UI
+        # cho đúng role. Candidate và company không được nhận nội dung này,
+        # kể cả khi widget đã bị ẩn.
+        if self._role == "expert":
+            self._evaluation_notes.setPlainText(item.evaluation_notes)
+        else:
+            self._evaluation_notes.clear()
         self._join_button.setEnabled(
             self._role in {"candidate", "company", "expert"}
             and self._controller is not None
             and meeting_url is not None
             and item.status in {"scheduled", "in_progress"}
+        )
+        # Nút Video Call nội bộ — hiện khi có TCP client và interview đúng trạng thái
+        self._btn_video_call.setEnabled(
+            bool(self._tcp_client and self._session_token)
+            and item.status in {"scheduled", "in_progress"}
+            and self._role in {"candidate", "company", "expert"}
         )
         self._save_button.setEnabled(
             self._controller is not None
@@ -368,6 +496,84 @@ class InterviewScreen(QWidget):
             return
         self._status.set_status(
             "Đã mở liên kết phỏng vấn trong trình duyệt hệ thống.", "success"
+        )
+
+    def _start_video_call(self) -> None:
+        """Mở VideoCallScreen để gọi video nội bộ qua TCP.
+
+        Luồng:
+        1. Kiểm tra TCP session qua DesktopTcpSession singleton
+        2. Nếu chưa có, hiện VideoCallConnectDialog
+        3. Sau khi có session, mở VideoCallScreen
+        """
+        if not self._selected:
+            self._status.set_status(
+                "Chọn một lịch phỏng vấn trước khi bắt đầu cuộc gọi.", "error"
+            )
+            return
+
+        # Kiểm tra hoặc khởi tạo TCP session
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp_sess = DesktopTcpSession.instance()
+
+        if not tcp_sess.is_connected:
+            # Chưa có TCP session → hiện dialog kết nối
+            from app.services.auth_service import SessionManager
+            user = SessionManager.instance().current_user
+            email = user.email if user else ""
+            if not email:
+                self._status.set_status(
+                    "Vui lòng đăng nhập Desktop trước.", "error"
+                )
+                return
+
+            from client.views.video_call_connect_dialog import VideoCallConnectDialog
+            dlg = VideoCallConnectDialog(email=email, parent=self)
+            if dlg.exec() != VideoCallConnectDialog.DialogCode.Accepted:
+                return   # User hủy
+
+        # Lấy client + token từ singleton
+        tcp_client    = tcp_sess.get_client()
+        session_token = tcp_sess.get_token()
+
+        if not tcp_client or not session_token:
+            self._status.set_status("Không thể lấy TCP session.", "error")
+            return
+
+        # Cập nhật instance attributes để _start_video_call_with_session
+        self._tcp_client    = tcp_client
+        self._session_token = session_token
+
+        from client.views.video_call_screen import VideoCallScreen
+
+        if self._video_screen is not None:
+            self._video_screen.show()
+            self._video_screen.raise_()
+            return
+
+        self._video_screen = VideoCallScreen(
+            session_token   = self._session_token,
+            interview_id    = self._selected.id,
+            interview_title = self._selected.title,
+            candidate_name  = self._selected.candidate_name,
+            my_role         = self._role,
+            tcp_client      = self._tcp_client,
+            video_port      = 7001,
+            audio_port      = 7002,
+        )
+        self._video_screen.on_ended = self._on_video_call_ended
+        self._video_screen.setWindowTitle(
+            f"Video Call — {self._selected.title}"
+        )
+        self._video_screen.show()
+
+    def _on_video_call_ended(self) -> None:
+        """Dọn dẹp sau khi cuộc gọi kết thúc."""
+        if self._video_screen:
+            self._video_screen.close()
+            self._video_screen = None
+        self._status.set_status(
+            "Cuộc gọi video đã kết thúc.", "info"
         )
 
     def _handle_back(self) -> None:

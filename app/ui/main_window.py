@@ -7,6 +7,9 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QMainWindow, QMessageBox, QStackedWidget
 
+import logging
+logger = logging.getLogger(__name__)
+
 from client.views.admin_dashboard_screen import AdminDashboardScreen
 from client.views.candidate_assessment_screen import CandidateAssessmentScreen
 from client.views.candidate_profile_screen import CandidateProfileScreen
@@ -88,6 +91,8 @@ class MainWindow(QMainWindow):
         self._exam_monitor: ExamMonitorScreen | None = None
         self._interview_screen: InterviewScreen | None = None
         self._certificate_screen: CertificateScreen | None = None
+        self._tcp_demo = None
+        self._tcp_demo_return_to = None
         if any(
             controller is None
             for controller in (
@@ -217,6 +222,8 @@ class MainWindow(QMainWindow):
             self._stack.addWidget(self._login)
         else:
             self._login.reset()
+        # Clear cached TCP login password on each new login screen show
+        self._last_login_password = ""
         self._stack.setCurrentWidget(self._login)
 
     # ── Register ──────────────────────────────────────────────────────────────
@@ -275,6 +282,7 @@ class MainWindow(QMainWindow):
             dashboard.on_open_candidate_assessments = self._show_candidate_assessments
             dashboard.on_open_marketplace = self._show_marketplace
             dashboard.on_open_extended_workflow = self._show_extended_workflow
+            dashboard.on_open_tcp_demo = self._show_tcp_demo
         self._dashboard = dashboard
         self._stack.addWidget(self._dashboard)
         self._stack.setCurrentWidget(self._dashboard)
@@ -675,11 +683,29 @@ class MainWindow(QMainWindow):
         # Candidate home is now the job discovery experience.
         if user.role == "candidate":
             self._show_marketplace()
+        # Tự động kết nối TCP Server background (không block UI)
+        # Dùng cho Video Call nội bộ — không ảnh hưởng chức năng Desktop cũ
+        self._auto_connect_tcp(user)
+
+    def _auto_connect_tcp(self, user: UserModel) -> None:
+        """TCP auto-connect placeholder — không cache password.
+
+        Video Call activation xảy ra khi user mở InterviewScreen
+        → thấy nút 🎥 → nhấn → nếu chưa có TCP session thì hiện dialog.
+        Không cache password vì security risk.
+        """
+        pass   # Intentionally empty — TCP connect happens on demand
 
     def _on_logout(self) -> None:
         self._discard_admin_screens()
         self._discard_recruitment_screens()
         self._discard_extended_screens()
+        # Đồng thời đăng xuất TCP session nếu đang kết nối
+        try:
+            from client.network.desktop_tcp_session import DesktopTcpSession
+            DesktopTcpSession.instance().disconnect()
+        except Exception:
+            pass
         self._show_login()
 
     def _on_learn_more(self) -> None:
@@ -694,11 +720,63 @@ class MainWindow(QMainWindow):
             "• Theo dõi lộ trình học tập",
         )
 
+    # ── TCP Demo ──────────────────────────────────────────────────────────────
+
+    def _show_tcp_demo(self) -> None:
+        """Mở màn hình TCP Demo — phiên TCP độc lập, không ảnh hưởng session Desktop."""
+        from client.views.tcp_demo_screen import TCPDemoScreen
+
+        # Ghi nhớ màn hình đang hiển thị để Back quay về đúng chỗ
+        # (Candidate thường đang ở Marketplace, không phải Dashboard)
+        self._tcp_demo_return_to = self._stack.currentWidget()
+
+        # Dọn màn hình cũ nếu có (tránh QThread rò rỉ)
+        if self._tcp_demo is not None:
+            self._tcp_demo.cleanup()
+            self._stack.removeWidget(self._tcp_demo)
+            self._tcp_demo.deleteLater()
+            self._tcp_demo = None
+
+        self._tcp_demo = TCPDemoScreen()
+        self._tcp_demo.on_back = self._on_tcp_demo_back
+        self._stack.addWidget(self._tcp_demo)
+        self._stack.setCurrentWidget(self._tcp_demo)
+
+    def _on_tcp_demo_back(self) -> None:
+        """Từ TCP Demo quay về màn hình trước đó.
+
+        QUAN TRỌNG: phải gọi cleanup() TRƯỚC khi deleteLater().
+        QThread là con của screen — nếu screen bị hủy khi thread
+        còn chạy, Qt abort toàn bộ process (cửa sổ biến mất).
+        """
+        if self._tcp_demo is not None:
+            # 1. Dừng worker thread + đóng socket — bắt buộc trước khi xóa
+            self._tcp_demo.cleanup()
+            # 2. Gỡ khỏi stack và xóa widget (deferred — an toàn trong slot)
+            self._stack.removeWidget(self._tcp_demo)
+            self._tcp_demo.deleteLater()
+            self._tcp_demo = None
+
+        # 3. Quay về đúng màn hình đã ghi nhớ (Dashboard/Marketplace/...)
+        return_to = getattr(self, "_tcp_demo_return_to", None)
+        if return_to is not None:
+            self._stack.setCurrentWidget(return_to)
+        elif self._dashboard is not None:
+            self._stack.setCurrentWidget(self._dashboard)
+
     # ── Đóng ứng dụng ────────────────────────────────────────────────────────
 
     def closeEvent(self, event) -> None:  # noqa: N802
         from app.database.connection import db
         from app.services.auth_service import auth_service
+        if self._tcp_demo is not None:
+            self._tcp_demo.cleanup()
+        # Đóng TCP session nếu đang kết nối
+        try:
+            from client.network.desktop_tcp_session import DesktopTcpSession
+            DesktopTcpSession.instance().disconnect()
+        except Exception:
+            pass
         auth_controller.logout()
         db.close()
         event.accept()

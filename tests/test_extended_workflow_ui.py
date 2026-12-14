@@ -549,10 +549,46 @@ def test_interview_screen_loads_external_link_and_saves_notes(qt_app, monkeypatc
     candidate_view = InterviewScreen("candidate", controller)
     candidate_view._table.selectRow(0)
     assert candidate_view._evaluation_notes.isHidden()
-    assert not candidate_view._save_button.isVisible()
+    assert candidate_view._save_button.isHidden()
     assert candidate_view._join_button.isEnabled()
     screen.close()
     candidate_view.close()
+
+
+def test_interview_screen_role_permissions_hide_evaluation_inputs(qt_app):
+    controller = InterviewControllerMock()
+
+    # Candidate: không thấy form đánh giá, không lưu được, không nhận ghi chú.
+    candidate_view = InterviewScreen("candidate", controller)
+    candidate_view._table.selectRow(0)
+    assert candidate_view._schedule_section.isHidden()
+    assert candidate_view._evaluation_section.isHidden()
+    assert candidate_view._evaluation_notes.isHidden()
+    assert candidate_view._save_button.isHidden()
+    assert candidate_view._score_section.isHidden()
+    assert candidate_view._evaluation_notes.toPlainText() == ""
+    candidate_view.close()
+
+    # Company: quản lý lịch và trạng thái, không thấy ghi chú/điểm của expert.
+    company_view = InterviewScreen("company", controller)
+    company_view._table.selectRow(0)
+    assert not company_view._schedule_section.isHidden()
+    assert not company_view._status_section.isHidden()
+    assert company_view._evaluation_section.isHidden()
+    assert company_view._evaluation_notes.isHidden()
+    assert company_view._save_button.isHidden()
+    assert company_view._score_section.isHidden()
+    assert company_view._evaluation_notes.toPlainText() == ""
+    company_view.close()
+
+    # Expert: thấy và nhập được ghi chú đánh giá cùng điểm số.
+    expert_view = InterviewScreen("expert", controller)
+    expert_view._table.selectRow(0)
+    assert not expert_view._evaluation_section.isHidden()
+    assert not expert_view._evaluation_notes.isHidden()
+    assert not expert_view._save_button.isHidden()
+    assert not expert_view._score_section.isHidden()
+    expert_view.close()
 
 
 def test_interview_screen_disables_unsafe_meeting_urls(qt_app, monkeypatch):

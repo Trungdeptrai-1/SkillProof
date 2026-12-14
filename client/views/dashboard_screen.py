@@ -137,6 +137,7 @@ class _Sidebar(QWidget):
         self._on_open_candidate_assessments_cb = None
         self._on_open_extended_workflow_cb = None
         self._on_open_marketplace_cb = None
+        self._on_open_tcp_demo_cb = None
         self._setup_ui()
 
     def paintEvent(self, event):  # noqa: N802
@@ -311,6 +312,30 @@ class _Sidebar(QWidget):
 
         layout.addSpacing(12)
 
+        # Nút TCP Demo — mở màn hình demo Client-Server
+        tcp_btn = self._make_menu_item("🔌", "TCP Client Demo")
+        tcp_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: rgba(46,134,222,0.18);
+                color: #7EC8F7;
+                border: 1px solid rgba(46,134,222,0.4);
+                border-radius: 8px;
+                font-size: 12px;
+                font-weight: 700;
+                text-align: left;
+                padding-left: 12px;
+            }}
+            QPushButton:hover {{
+                background: rgba(46,134,222,0.32);
+                color: #AADDFF;
+            }}
+        """)
+        tcp_btn.setFixedHeight(38)
+        tcp_btn.clicked.connect(self._handle_open_tcp_demo)
+        layout.addWidget(tcp_btn)
+
+        layout.addSpacing(8)
+
         # Nút đăng xuất
         logout_btn = QPushButton("  ⏻  Đăng xuất")
         logout_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -473,6 +498,19 @@ class _Sidebar(QWidget):
 
     def _handle_open_marketplace(self) -> None:
         cb = getattr(self, "_on_open_marketplace_cb", None)
+        if callable(cb):
+            cb()
+
+    @property
+    def on_open_tcp_demo(self):
+        return self._on_open_tcp_demo_cb
+
+    @on_open_tcp_demo.setter
+    def on_open_tcp_demo(self, cb):
+        self._on_open_tcp_demo_cb = cb
+
+    def _handle_open_tcp_demo(self) -> None:
+        cb = getattr(self, "_on_open_tcp_demo_cb", None)
         if callable(cb):
             cb()
 
@@ -875,6 +913,7 @@ class DashboardScreen(QWidget):
         self._on_open_candidate_assessments_cb = None
         self._on_open_marketplace_cb = None
         self._on_open_extended_workflow_cb = None
+        self._on_open_tcp_demo_cb = None
         self._setup_ui()
         QTimer.singleShot(80, self._animate_in)
 
@@ -986,6 +1025,16 @@ class DashboardScreen(QWidget):
         if self._sidebar:
             self._sidebar.on_open_extended_workflow = self._handle_open_extended_workflow
 
+    @property
+    def on_open_tcp_demo(self):
+        return self._on_open_tcp_demo_cb
+
+    @on_open_tcp_demo.setter
+    def on_open_tcp_demo(self, callback):
+        self._on_open_tcp_demo_cb = callback
+        if self._sidebar:
+            self._sidebar.on_open_tcp_demo = self._handle_open_tcp_demo
+
     def _setup_ui(self) -> None:
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1003,6 +1052,7 @@ class DashboardScreen(QWidget):
         self._sidebar.on_open_candidate_assessments = self._handle_open_candidate_assessments
         self._sidebar.on_open_marketplace = self._handle_open_marketplace
         self._sidebar.on_open_extended_workflow = self._handle_open_extended_workflow
+        self._sidebar.on_open_tcp_demo = self._handle_open_tcp_demo
 
         self._content = _ContentArea(self._user, on_action=self._open_company_action)
 
@@ -1080,3 +1130,7 @@ class DashboardScreen(QWidget):
     def _handle_open_extended_workflow(self, route: str) -> None:
         if callable(self._on_open_extended_workflow_cb):
             self._on_open_extended_workflow_cb(route)
+
+    def _handle_open_tcp_demo(self) -> None:
+        if callable(self._on_open_tcp_demo_cb):
+            self._on_open_tcp_demo_cb()

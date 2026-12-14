@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QPlainTextEdit,
+    QScrollArea,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -67,11 +69,23 @@ class CandidateSpecialAssessmentScreen(QWidget):
 
         self._status = StatusBanner()
         layout.addWidget(self._status)
+
+        # ── Thanh công cụ: nút làm mới + trạng thái bài ──────────────────────
+        toolbar = QHBoxLayout()
+        self._answer_status = QLabel("")
+        self._answer_status.setStyleSheet(f"color:{COLOR_TEXT_MUTED};")
+        toolbar.addWidget(self._answer_status, 1)
         self._refresh_button = QPushButton("Tải bài đánh giá")
         self._refresh_button.setStyleSheet(secondary_button_style(font_size=12))
         self._refresh_button.clicked.connect(self.refresh)
-        layout.addWidget(self._refresh_button, alignment=Qt.AlignmentFlag.AlignRight)
+        toolbar.addWidget(self._refresh_button, 0, Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(toolbar)
 
+        # ── Splitter dọc: bảng bài (trên) | vùng làm bài có cuộn (dưới) ──────
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setHandleWidth(6)
+
+        # Bảng danh sách bài
         self._assignments_table = QTableWidget(0, 4)
         self._assignments_table.setHorizontalHeaderLabels(
             ["Bài đánh giá", "Dạng bài", "Trạng thái", "Thời lượng"]
@@ -82,10 +96,17 @@ class CandidateSpecialAssessmentScreen(QWidget):
         self._assignments_table.setEditTriggers(
             QTableWidget.EditTrigger.NoEditTriggers
         )
+        self._assignments_table.setMinimumHeight(120)
         self._assignments_table.itemSelectionChanged.connect(
             self._selection_changed
         )
-        layout.addWidget(self._assignments_table, stretch=1)
+        splitter.addWidget(self._assignments_table)
+
+        # Vùng làm bài — cuộn được, editor rộng
+        work_container = QWidget()
+        work_lay = QVBoxLayout(work_container)
+        work_lay.setContentsMargins(0, 8, 0, 0)
+        work_lay.setSpacing(10)
 
         self._prompt = QLabel("Chọn bài để xem nội dung.")
         self._prompt.setWordWrap(True)
@@ -93,7 +114,7 @@ class CandidateSpecialAssessmentScreen(QWidget):
             f"color:{COLOR_NAVY_DARK};background:white;"
             "border:1px solid #DCE3EB;border-radius:8px;padding:14px;"
         )
-        layout.addWidget(self._prompt)
+        work_lay.addWidget(self._prompt)
 
         spec_row = QHBoxLayout()
         self._input_description = QLabel("")
@@ -102,15 +123,18 @@ class CandidateSpecialAssessmentScreen(QWidget):
         self._output_description.setWordWrap(True)
         spec_row.addWidget(self._input_description)
         spec_row.addWidget(self._output_description)
-        layout.addLayout(spec_row)
+        work_lay.addLayout(spec_row)
 
         self._public_cases = QPlainTextEdit()
         self._public_cases.setReadOnly(True)
         self._public_cases.setPlaceholderText(
             "Test cases công khai sẽ được cung cấp cùng đề bài."
         )
-        self._public_cases.setMaximumHeight(110)
-        layout.addWidget(self._public_cases)
+        self._public_cases.setMaximumHeight(130)
+        self._public_cases.setStyleSheet(
+            "font-family:Consolas,monospace;"
+        )
+        work_lay.addWidget(self._public_cases)
 
         language_row = QHBoxLayout()
         language_row.addWidget(QLabel("Ngôn ngữ:"))
@@ -118,32 +142,43 @@ class CandidateSpecialAssessmentScreen(QWidget):
         self._language.setEnabled(False)
         language_row.addWidget(self._language)
         language_row.addStretch()
-        layout.addLayout(language_row)
+        work_lay.addLayout(language_row)
 
         self._answer = QPlainTextEdit()
         self._answer.setPlaceholderText("Nhập câu trả lời tại đây.")
-        self._answer.setMinimumHeight(130)
-        layout.addWidget(self._answer, stretch=1)
+        self._answer.setMinimumHeight(260)
+        work_lay.addWidget(self._answer, 1)
 
         actions = QHBoxLayout()
-        self._answer_status = QLabel("")
-        self._answer_status.setStyleSheet(f"color:{COLOR_TEXT_MUTED};")
-        actions.addWidget(self._answer_status, stretch=1)
         self._save_button = QPushButton("Lưu bài")
         self._save_button.setStyleSheet(secondary_button_style(font_size=12))
         self._save_button.clicked.connect(self._save_answer)
         self._submit_button = QPushButton("Nộp bài")
         self._submit_button.setStyleSheet(
-            primary_button_style(font_size=12, padding="8px 14px")
+            primary_button_style(font_size=12, padding="8px 18px")
         )
         self._submit_button.clicked.connect(self._submit_answer)
         self._result_button = QPushButton("Xem kết quả")
         self._result_button.setStyleSheet(secondary_button_style(font_size=12))
         self._result_button.clicked.connect(self._load_result)
+        actions.addStretch()
+        actions.addWidget(self._result_button)
         actions.addWidget(self._save_button)
         actions.addWidget(self._submit_button)
-        actions.addWidget(self._result_button)
-        layout.addLayout(actions)
+        work_lay.addLayout(actions)
+
+        # Scroll area bao vùng làm bài
+        work_scroll = QScrollArea()
+        work_scroll.setWidgetResizable(True)
+        work_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        work_scroll.setWidget(work_container)
+        splitter.addWidget(work_scroll)
+
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([220, 380])
+        layout.addWidget(splitter, 1)
+
         self._refresh_button.setEnabled(self._controller is not None)
         self._set_editor_enabled(False)
 
