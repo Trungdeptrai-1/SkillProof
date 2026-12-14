@@ -165,7 +165,7 @@ class VideoCallScreen(QWidget):
         self._remote_video.setObjectName("RemoteVideo")
         self._remote_video.setStyleSheet(
             f"QLabel#RemoteVideo{{background:{_NAVY};color:{_MUTED};"
-            "border-radius:12px;font-size:16px;}}"
+            "border-radius:12px;font-size:16px;}"
         )
         self._remote_video.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._remote_video.setMinimumSize(640, 400)
@@ -180,7 +180,7 @@ class VideoCallScreen(QWidget):
         self._local_video.setObjectName("LocalVideo")
         self._local_video.setStyleSheet(
             f"QLabel#LocalVideo{{background:{_MID};color:{_MUTED};"
-            "border:2px solid #1E4D7B;border-radius:8px;font-size:12px;}}"
+            "border:2px solid #1E4D7B;border-radius:8px;font-size:12px;}"
         )
         self._local_video.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._local_video.setFixedSize(220, 150)
@@ -236,7 +236,7 @@ class VideoCallScreen(QWidget):
         btn.setFixedSize(140, 44)
         btn.setStyleSheet(
             f"QPushButton{{background:{bg};color:{_WHITE};border:none;"
-            "border-radius:8px;font-size:13px;font-weight:600;}}"
+            "border-radius:8px;font-size:13px;font-weight:600;}"
             f"QPushButton:hover{{background:#1E4D7B;}}"
         )
         return btn
@@ -424,7 +424,7 @@ class VideoCallScreen(QWidget):
         self._btn_mic.setText(icon)
         self._btn_mic.setStyleSheet(
             f"QPushButton{{background:{bg};color:{_WHITE};border:none;"
-            "border-radius:8px;font-size:13px;font-weight:600;}}"
+            "border-radius:8px;font-size:13px;font-weight:600;}"
             f"QPushButton:hover{{background:#1E4D7B;}}"
         )
 
