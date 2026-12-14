@@ -1510,6 +1510,32 @@ def handle_marketplace_action(
                 return {}, "Không tìm thấy đề nghị đang chờ phản hồi."
             connection.commit()
             return {"message": "Đã phản hồi đề nghị."}, None
+        if action == "MARKETPLACE_INVITE_APPLICANT_TO_EXAM":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới gửi lời mời làm bài."
+            application_id, exam_id = payload.get("application_id"), payload.get("exam_id")
+            if not all(type(value) is int and value > 0 for value in (application_id, exam_id)):
+                return {}, "Mã hồ sơ hoặc bài thi không hợp lệ."
+            from server.models.marketplace_repository import MarketplaceRepository
+            repo = MarketplaceRepository(connection)
+            application = repo.application_for_company(session.user_id, application_id)
+            if not application or application["status"] != "shortlisted" or application["job_status"] != "published":
+                return {}, "Chỉ gửi bài thi cho hồ sơ đã vào danh sách chọn của doanh nghiệp."
+            data, error = handle_exam_action(
+                "EXAM_INVITE_CANDIDATE",
+                {
+                    "session_token": payload["session_token"],
+                    "job_posting_id": application["job_posting_id"],
+                    "candidate_id": application["candidate_id"],
+                    "exam_id": exam_id,
+                },
+                connection=connection,
+            )
+            if error:
+                return {}, error
+            if not repo.mark_assessment_after_exam_invitation(session.user_id, application_id):
+                return {}, "Đã tạo lời mời nhưng chưa cập nhật được trạng thái hồ sơ."
+            return data, None
         if action == "MARKETPLACE_SCHEDULE_APPLICATION_INTERVIEW":
             if session.role != "company":
                 return {}, "Chỉ doanh nghiệp mới đặt lịch phỏng vấn."
