@@ -251,14 +251,14 @@ class DesktopTcpSession:
         with self._conn_lock:
             return dict(self._user or {})
 
-    def send(self, action: str, payload: dict[str, Any] | None = None):
+    def send(self, action: str, payload: dict[str, Any] | None = None, *, expected_token: str | None = None):
         with self._request_lock:
             with self._conn_lock:
                 client = self._client
                 token = self._token
-            if client is None:
+            if client is None or (expected_token is not None and token != expected_token):
                 from client.network.tcp_client import TCPClientError
-                raise TCPClientError("TCP session chưa kết nối.")
+                raise TCPClientError("TCP session chưa kết nối hoặc đã thay đổi.")
             request_payload = dict(payload or {})
             if token:
                 request_payload["session_token"] = token
