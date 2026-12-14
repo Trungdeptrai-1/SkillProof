@@ -81,9 +81,9 @@ def _cycle(qt_app, window, expected_return_widget, cycles=10):
         current = window._stack.currentWidget()
         assert current is window._tcp_demo, f"cycle {i}: TCP screen không hiển thị"
 
-        # Xác nhận thread đang chạy khi mở
-        assert window._tcp_demo._thread.isRunning(), \
-            f"cycle {i}: worker thread không chạy khi mở"
+        # Chẩn đoán dùng session hiện có, không tạo worker/socket mới
+        assert not hasattr(window._tcp_demo, "_thread"), \
+            f"cycle {i}: trang chẩn đoán tạo worker riêng"
 
         # Nhấn Back
         window._on_tcp_demo_back()
@@ -167,6 +167,17 @@ class TestTCPDemoNavigation:
 
         window = _make_main_window()
         window._show_dashboard(user)
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        class FakeTcpClient:
+            def send(self, action, payload=None):
+                from client.network.tcp_client import ClientResponse
+                return ClientResponse("test", True, {}, None)
+            def disconnect(self):
+                pass
+        tcp._client = FakeTcpClient()
+        tcp._token = "test-session"
+        tcp._user = {"email": user.email, "full_name": user.full_name, "role": "candidate"}
         window._show_marketplace()   # candidate thật sẽ ở đây
         marketplace = window._stack.currentWidget()
         assert window._marketplace is not None
@@ -191,15 +202,13 @@ class TestTCPDemoNavigation:
         screen.cleanup()
 
     def test_cleanup_stops_thread(self, qt_app):
-        """cleanup() phải dừng thread hẳn — điều kiện bắt buộc trước deleteLater."""
+        """Trang chẩn đoán không tạo worker/thread riêng."""
         from client.views.tcp_demo_screen import TCPDemoScreen
 
         screen = TCPDemoScreen()
-        assert screen._thread.isRunning()
+        assert not hasattr(screen, "_thread")
         screen.cleanup()
-        assert not screen._thread.isRunning(), \
-            "Thread vẫn chạy sau cleanup — sẽ crash khi deleteLater"
-        assert screen._worker._client is None
+        assert screen._tabs is None
 
     def test_delete_after_cleanup_does_not_crash(self, qt_app):
         """Chuỗi đúng: cleanup() → removeWidget → deleteLater — không abort."""
@@ -218,7 +227,7 @@ class TestTCPDemoNavigation:
         assert True
 
     def test_repeated_open_close_no_orphan_threads(self, qt_app, fresh_db):
-        """Mở/đóng 10 lần không để lại thread mồ côi (leak)."""
+        """Mở/đóng 10 lần không tạo socket hoặc thread thứ hai."""
         user = _add_role_user(
             fresh_db, "nav_cand3", "nav_cand3@test.local", "candidate"
         )
@@ -229,7 +238,7 @@ class TestTCPDemoNavigation:
 
         for i in range(10):
             window._show_tcp_demo()
-            assert window._tcp_demo._thread.isRunning()
+            assert not hasattr(window._tcp_demo, "_thread")
             window._on_tcp_demo_back()
             qt_app.processEvents()
 

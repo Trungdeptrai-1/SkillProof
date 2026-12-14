@@ -29,10 +29,10 @@ ROLE_CONFIG: dict[str, dict] = {
         "title":       "Tổng quan hệ thống",
         "description": "Quản lý toàn bộ người dùng, kỹ năng, khoá học và chứng chỉ.",
         "features": [
-            ("👥", "Quản lý người dùng",    "Xem, thêm, sửa, khoá tài khoản"),
-            ("📋", "Quản lý kỹ năng",       "Tạo và phân loại danh mục kỹ năng"),
-            ("📊", "Thống kê hệ thống",     "Báo cáo tổng quan hoạt động"),
-            ("⚙",  "Cài đặt ứng dụng",     "Cấu hình và tuỳ chỉnh hệ thống"),
+            ("01", "Quản lý người dùng",    "Xem, thêm, sửa, khoá tài khoản"),
+            ("02", "Quản lý kỹ năng",       "Tạo và phân loại danh mục kỹ năng"),
+            ("03", "Thống kê hệ thống",     "Báo cáo tổng quan hoạt động"),
+            ("04", "Cài đặt ứng dụng",      "Cấu hình và tuỳ chỉnh hệ thống"),
         ],
         "accent": COLOR_NAVY_MID,
     },
@@ -62,14 +62,14 @@ ROLE_CONFIG: dict[str, dict] = {
         "title":       "Không gian ứng viên",
         "description": "Khám phá công việc, theo dõi ứng tuyển và phát triển năng lực.",
         "features": [
-            ("👤", "Hồ sơ cá nhân",         "Cập nhật thông tin và kỹ năng"),
-            ("🏅", "Kỹ năng của tôi",       "Danh sách và mức độ thành thạo"),
-            ("📜", "Chứng chỉ",             "Chứng nhận kỹ năng đã đạt được"),
-            ("🔎", "Khám phá cơ hội",       "Tìm kiếm và ứng tuyển vị trí phù hợp"),
-            ("📝", "Lời mời làm bài",       "Nhận lời mời, làm bài thi và xem kết quả"),
-            ("✍", "Bài tự luận & Coding",  "Bài trả lời dài và lập trình"),
-            ("⏱", "Giám sát phiên thi",    "Trạng thái phiên và cảnh báo focus cục bộ"),
-            ("🗓", "Phỏng vấn",             "Lịch và trạng thái phỏng vấn"),
+            ("01", "Hồ sơ cá nhân",         "Cập nhật thông tin và kỹ năng"),
+            ("02", "Kỹ năng của tôi",       "Danh sách và mức độ thành thạo"),
+            ("03", "Chứng chỉ",             "Chứng nhận kỹ năng đã đạt được"),
+            ("04", "Khám phá cơ hội",       "Tìm kiếm và ứng tuyển vị trí phù hợp"),
+            ("05", "Lời mời làm bài",       "Nhận lời mời, làm bài thi và xem kết quả"),
+            ("06", "Bài tự luận & Coding",  "Bài trả lời dài và lập trình"),
+            ("07", "Giám sát phiên thi",    "Trạng thái phiên và cảnh báo focus cục bộ"),
+            ("08", "Phỏng vấn",             "Lịch và trạng thái phỏng vấn"),
         ],
         "accent": "#2E7D32",
     },
@@ -77,15 +77,15 @@ ROLE_CONFIG: dict[str, dict] = {
         "title":       "Tổng quan tuyển dụng",
         "description": "Quản lý toàn bộ quy trình tuyển dụng và đánh giá ứng viên trên một nền tảng.",
         "features": [
-            ("🔎", "Tìm chuyên gia",         "Tìm kiếm và gửi lời mời hợp tác"),
-            ("📋", "Hợp đồng của tôi",       "Theo dõi hợp đồng với chuyên gia"),
-            ("🎯", "Nhiệm vụ của tôi",       "Tạo và theo dõi nhiệm vụ"),
-            ("🏢", "Hồ sơ doanh nghiệp",     "Cập nhật thông tin doanh nghiệp"),
-            ("🧑‍💼", "Tuyển dụng & đánh giá", "Vị trí, bài thi, lời mời và kết quả"),
-            ("📥", "Hồ sơ ứng tuyển", "Xem đơn ứng tuyển và khám phá nhân tài"),
-            ("📝", "Chấm bài tự luận/Coding", "Chấm thủ công khi backend hỗ trợ"),
-            ("🗓", "Lịch phỏng vấn",          "Lịch và ghi chú đánh giá"),
-            ("📜", "Chứng chỉ",               "Cấp hoặc xác minh theo quyền Controller"),
+            ("01", "Tìm chuyên gia",         "Tìm kiếm và gửi lời mời hợp tác"),
+            ("02", "Hợp đồng của tôi",       "Theo dõi hợp đồng với chuyên gia"),
+            ("03", "Nhiệm vụ của tôi",       "Tạo và theo dõi nhiệm vụ"),
+            ("04", "Hồ sơ doanh nghiệp",     "Cập nhật thông tin doanh nghiệp"),
+            ("05", "Tuyển dụng & đánh giá",  "Vị trí, bài thi, lời mời và kết quả"),
+            ("06", "Hồ sơ ứng tuyển",        "Xem đơn ứng tuyển và khám phá nhân tài"),
+            ("07", "Chấm bài tự luận/Coding", "Chấm thủ công khi backend hỗ trợ"),
+            ("08", "Lịch phỏng vấn",         "Lịch và ghi chú đánh giá"),
+            ("09", "Chứng chỉ",              "Cấp hoặc xác minh theo quyền Controller"),
         ],
         "accent": "#4527A0",
     },
@@ -93,13 +93,13 @@ ROLE_CONFIG: dict[str, dict] = {
         "title":       "Không gian chuyên gia",
         "description": "Đánh giá năng lực ứng viên và cấp chứng nhận chuyên môn.",
         "features": [
-            ("🏆", "Hồ sơ chuyên gia",      "Cập nhật thông tin chuyên môn"),
-            ("📋", "Hợp đồng của tôi",       "Xem và xử lý lời mời hợp tác"),
-            ("🎯", "Nhiệm vụ của tôi",       "Theo dõi nhiệm vụ được giao"),
-            ("📈", "Thống kê chuyên môn",    "Chưa có báo cáo kết nối Controller"),
-            ("📝", "Chấm bài tự luận/Coding", "Chấm thủ công khi backend hỗ trợ"),
-            ("🗓", "Lịch phỏng vấn",          "Lịch và ghi chú đánh giá"),
-            ("📜", "Chứng chỉ",               "Cấp hoặc xác minh theo quyền Controller"),
+            ("01", "Hồ sơ chuyên gia",      "Cập nhật thông tin chuyên môn"),
+            ("02", "Hợp đồng của tôi",       "Xem và xử lý lời mời hợp tác"),
+            ("03", "Nhiệm vụ của tôi",       "Theo dõi nhiệm vụ được giao"),
+            ("04", "Thống kê chuyên môn",    "Chưa có báo cáo kết nối Controller"),
+            ("05", "Chấm bài tự luận/Coding", "Chấm thủ công khi backend hỗ trợ"),
+            ("06", "Lịch phỏng vấn",          "Lịch và ghi chú đánh giá"),
+            ("07", "Chứng chỉ",               "Cấp hoặc xác minh theo quyền Controller"),
         ],
         "accent": "#E65100",
     },
@@ -312,8 +312,8 @@ class _Sidebar(QWidget):
 
         layout.addSpacing(12)
 
-        # Nút TCP Demo — mở màn hình demo Client-Server
-        tcp_btn = self._make_menu_item("🔌", "TCP Client Demo")
+        # Trạng thái kết nối TCP
+        tcp_btn = self._make_menu_item("01", "Trạng thái kết nối")
         tcp_btn.setStyleSheet(f"""
             QPushButton {{
                 background: rgba(46,134,222,0.18);

@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
     QApplication, QFrame, QGroupBox, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
     QPushButton, QSplitter, QStatusBar,
-    QTabWidget, QTextEdit, QVBoxLayout, QWidget,
+    QTabWidget, QTextEdit, QVBoxLayout, QWidget, QScrollArea,
 )
 
 os.environ.setdefault("QT_QPA_PLATFORM", "windows")
@@ -306,7 +306,13 @@ class DemoWindow(QWidget):
         body_lay = QHBoxLayout(body)
         body_lay.setContentsMargins(12, 12, 12, 12)
         body_lay.setSpacing(12)
-        body_lay.addWidget(self._make_left_panel(), 0)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        left_scroll.setMinimumWidth(300)
+        left_scroll.setMaximumWidth(340)
+        left_scroll.setWidget(self._make_left_panel())
+        body_lay.addWidget(left_scroll, 0)
         body_lay.addWidget(self._make_right_panel(), 1)
         root.addWidget(body, 1)
 
@@ -321,7 +327,7 @@ class DemoWindow(QWidget):
 
     def _make_header(self) -> QWidget:
         hdr = QFrame()
-        hdr.setFixedHeight(52)
+        hdr.setMinimumHeight(56)
         hdr.setStyleSheet(f"background:{_NAVY_DARK};")
         lay = QHBoxLayout(hdr)
         lay.setContentsMargins(20, 0, 20, 0)
@@ -345,7 +351,8 @@ class DemoWindow(QWidget):
 
     def _make_left_panel(self) -> QWidget:
         pane = QWidget()
-        pane.setFixedWidth(270)
+        pane.setMinimumWidth(280)
+        pane.setMaximumWidth(320)
         lay = QVBoxLayout(pane)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
@@ -357,11 +364,15 @@ class DemoWindow(QWidget):
         cl.setSpacing(6)
 
         self._host_edit = QLineEdit("127.0.0.1")
+        self._host_edit.setMinimumHeight(40)
         self._host_edit.setStyleSheet(_INPUT)
         self._port_edit = QLineEdit("5055")
+        self._port_edit.setMinimumHeight(40)
         self._port_edit.setStyleSheet(_INPUT)
-        self._btn_connect    = QPushButton("🔗  Kết nối")
-        self._btn_disconnect = QPushButton("✖  Ngắt kết nối")
+        self._btn_connect    = QPushButton("Kết nối")
+        self._btn_disconnect = QPushButton("Ngắt kết nối")
+        self._btn_connect.setMinimumHeight(40)
+        self._btn_disconnect.setMinimumHeight(40)
         self._btn_connect.setStyleSheet(_BTN)
         self._btn_disconnect.setStyleSheet(_BTN_DANGER)
 
@@ -375,14 +386,17 @@ class DemoWindow(QWidget):
 
         # Login group
         lg = QGroupBox("Đăng nhập")
+        lg.setVisible(False)
         lg.setStyleSheet(_GROUP)
         ll = QVBoxLayout(lg)
         ll.setSpacing(6)
 
         self._email_edit    = QLineEdit()
+        self._email_edit.setMinimumHeight(40)
         self._email_edit.setPlaceholderText("email@demo.test")
         self._email_edit.setStyleSheet(_INPUT)
         self._password_edit = QLineEdit()
+        self._password_edit.setMinimumHeight(40)
         self._password_edit.setPlaceholderText("Mật khẩu")
         self._password_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self._password_edit.setStyleSheet(_INPUT)
@@ -398,8 +412,10 @@ class DemoWindow(QWidget):
         hint.setWordWrap(True)
         hint.setTextFormat(Qt.TextFormat.RichText)
 
-        self._btn_login  = QPushButton("🔑  Đăng nhập")
-        self._btn_logout = QPushButton("🚪  Đăng xuất")
+        self._btn_login  = QPushButton("Đăng nhập")
+        self._btn_logout = QPushButton("Đăng xuất")
+        self._btn_login.setMinimumHeight(40)
+        self._btn_logout.setMinimumHeight(40)
         self._btn_login.setStyleSheet(_BTN)
         self._btn_logout.setStyleSheet(_BTN_GHOST)
 
@@ -425,8 +441,8 @@ class DemoWindow(QWidget):
         ql = QVBoxLayout(qa)
         ql.setSpacing(5)
 
-        self._btn_ping      = QPushButton("📡  PING")
-        self._btn_server_info = QPushButton("ℹ️  SERVER_INFO")
+        self._btn_ping = QPushButton("Kiểm tra kết nối (PING)")
+        self._btn_server_info = QPushButton("Thông tin máy chủ (SERVER_INFO)")
         self._btn_sinfo = self._btn_server_info
         self._btn_list_jobs = QPushButton("📋  Danh sách việc làm")
         self._btn_my_apps   = QPushButton("📄  Đơn của tôi")
@@ -454,12 +470,12 @@ class DemoWindow(QWidget):
             f"QTabBar::tab:hover:!selected{{background:{_GRAY};}}"
         )
 
-        self._tabs.addTab(self._make_jobs_tab(),    "📋 Việc làm")
-        self._tabs.addTab(self._make_detail_tab(),  "🔍 Chi tiết")
-        self._tabs.addTab(self._make_apply_tab(),   "✉️ Ứng tuyển")
-        self._tabs.addTab(self._make_myapps_tab(),  "📄 Đơn của tôi")
-        self._tabs.addTab(self._make_compapps_tab(),"🏢 Đơn DN")
-        self._tabs.addTab(self._make_log_tab(),     "📡 TCP Log")
+        self._tabs.addTab(self._make_jobs_tab(), "Việc làm")
+        self._tabs.addTab(self._make_detail_tab(), "Chi tiết")
+        self._tabs.addTab(self._make_apply_tab(), "Ứng tuyển")
+        self._tabs.addTab(self._make_myapps_tab(), "Đơn của tôi")
+        self._tabs.addTab(self._make_compapps_tab(), "Đơn DN")
+        self._tabs.addTab(self._make_log_tab(), "TCP Log")
 
         return self._tabs
 
@@ -644,7 +660,7 @@ class DemoWindow(QWidget):
         lay.addWidget(splitter, 1)
 
         clr = QPushButton("🗑  Xóa log")
-        clr.setFixedHeight(28)
+        clr.setMinimumHeight(38)
         clr.setStyleSheet(
             f"QPushButton{{background:{_GRAY};color:{_MUTED};border:none;"
             f"border-radius:4px;font-size:12px;}}"
@@ -1029,31 +1045,42 @@ class DemoWindow(QWidget):
     # ── Cleanup ───────────────────────────────────────────────────────────
 
     def closeEvent(self, event) -> None:
-        if getattr(self, "_thread", None) is not None:
-            if getattr(self, "_worker", None) is not None:
+        try:
+            thread = getattr(self, "_thread", None)
+        except RuntimeError:
+            thread = None
+        if thread is not None:
+            try:
+                worker = getattr(self, "_worker", None)
+            except RuntimeError:
+                worker = None
+            if worker is not None:
                 try:
-                    self._worker.connected.disconnect()
-                    self._worker.disconnected.disconnect()
-                    self._worker.error_occurred.disconnect()
-                    self._worker.request_logged.disconnect()
-                    self._worker.response_logged.disconnect()
-                    self._worker.login_ok.disconnect()
-                    self._worker.logout_ok.disconnect()
-                    self._worker.jobs_received.disconnect()
-                    self._worker.job_detail_received.disconnect()
-                    self._worker.apply_ok.disconnect()
-                    self._worker.my_apps_received.disconnect()
-                    self._worker.company_apps_received.disconnect()
+                    worker.connected.disconnect()
+                    worker.disconnected.disconnect()
+                    worker.error_occurred.disconnect()
+                    worker.request_logged.disconnect()
+                    worker.response_logged.disconnect()
+                    worker.login_ok.disconnect()
+                    worker.logout_ok.disconnect()
+                    worker.jobs_received.disconnect()
+                    worker.job_detail_received.disconnect()
+                    worker.apply_ok.disconnect()
+                    worker.my_apps_received.disconnect()
+                    worker.company_apps_received.disconnect()
                 except (RuntimeError, TypeError):
                     pass
-            self._thread.quit()
-            self._thread.wait(2000)
-            if self._thread.isRunning():
-                self._thread.terminate()
-                self._thread.wait(2000)
-            if getattr(self, "_worker", None) is not None:
-                self._worker.deleteLater()
-            self._thread.deleteLater()
+            try:
+                thread.quit()
+                thread.wait(2000)
+                if thread.isRunning():
+                    thread.terminate()
+                    thread.wait(2000)
+                if worker is not None:
+                    worker.deleteLater()
+                thread.deleteLater()
+            except RuntimeError:
+                pass
         super().closeEvent(event)
 
 

@@ -40,10 +40,11 @@ QLabel {{
 QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QDateTimeEdit, QSpinBox {{
     background-color: {COLOR_WHITE};
     color: {COLOR_TEXT_DARK};
-    border: 1px solid #D8E1ED;
-    border-radius: 9px;
-    padding: 8px 11px;
-    selection-background-color: #D8EAFF;
+    border: 1px solid {COLOR_LIGHT_GRAY};
+    border-radius: 8px;
+    padding: 6px 10px;
+    min-height: 32px;
+    selection-background-color: #DBEAFE;
 }}
 QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus,
 QComboBox:focus, QDateTimeEdit:focus, QSpinBox:focus {{
@@ -54,8 +55,9 @@ QLineEdit:disabled, QTextEdit:disabled, QComboBox:disabled {{
     color: {COLOR_TEXT_MUTED};
 }}
 QPushButton {{
-    border-radius: 9px;
-    padding: 8px 14px;
+    border-radius: 8px;
+    padding: 7px 14px;
+    min-height: 34px;
 }}
 QPushButton:focus {{
     border: 1px solid {COLOR_ACCENT};
@@ -192,6 +194,57 @@ def ghost_button_style(font_size: int = 13) -> str:
         }}
         QPushButton:pressed {{
             background-color: rgba(255,255,255,0.2);
+        }}
+    """
+
+
+def outline_button_style(
+    font_size: int = 13,
+    padding: str = "9px 16px",
+) -> str:
+    return f"""
+        QPushButton {{
+            background-color: {COLOR_WHITE};
+            color: {COLOR_ACCENT};
+            border: 1px solid {COLOR_ACCENT};
+            border-radius: 8px;
+            padding: {padding};
+            min-height: 38px;
+            font-size: {font_size}px;
+            font-weight: 600;
+        }}
+        QPushButton:hover {{
+            background-color: #EFF6FF;
+        }}
+        QPushButton:disabled {{
+            background-color: #F8FAFC;
+            color: {COLOR_TEXT_MUTED};
+            border-color: {COLOR_LIGHT_GRAY};
+        }}
+    """
+
+
+def danger_button_style(
+    font_size: int = 13,
+    padding: str = "9px 16px",
+) -> str:
+    return f"""
+        QPushButton {{
+            background-color: {COLOR_ERROR};
+            color: {COLOR_WHITE};
+            border: none;
+            border-radius: 8px;
+            padding: {padding};
+            min-height: 38px;
+            font-size: {font_size}px;
+            font-weight: 600;
+        }}
+        QPushButton:hover {{
+            background-color: #B91C1C;
+        }}
+        QPushButton:disabled {{
+            background-color: {COLOR_LIGHT_GRAY};
+            color: {COLOR_TEXT_MUTED};
         }}
     """
 

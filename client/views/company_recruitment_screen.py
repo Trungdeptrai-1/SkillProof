@@ -259,41 +259,82 @@ class CompanyRecruitmentScreen(QWidget):
     def _build_assessments_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
         self._assessments_status = StatusBanner(tab)
         layout.addWidget(self._assessments_status)
+
+        toolbar = QHBoxLayout()
+        self._assessment_refresh = QPushButton("Tải bài thi")
+        self._assessment_refresh.setStyleSheet(secondary_button_style(font_size=12))
+        self._assessment_refresh.clicked.connect(self.refresh_assessments)
+        toolbar.addWidget(self._assessment_refresh)
+        toolbar.addStretch()
+        layout.addLayout(toolbar)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(6)
+
+        list_container = QWidget()
+        list_layout = QVBoxLayout(list_container)
+        list_layout.setContentsMargins(0, 0, 0, 0)
         self._assessments_table = self._make_table(
-            ["Mã", "Bài thi", "Thời lượng (phút)", "Số câu"]
+            ["Mã", "Bài thi", "Thời lượng", "Số câu"]
         )
-        layout.addWidget(self._assessments_table, stretch=1)
+        self._assessments_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
+        )
+        self._assessments_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
+        list_layout.addWidget(self._assessments_table, 1)
+        splitter.addWidget(list_container)
+
+        form_scroll = QScrollArea()
+        form_scroll.setWidgetResizable(True)
+        form_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        form_container = QWidget()
+        form_layout = QVBoxLayout(form_container)
+        form_layout.setContentsMargins(16, 12, 16, 16)
+        form_layout.setSpacing(12)
+        form_card = QFrame()
+        form_card.setObjectName("AssessmentCreateCard")
+        form_card.setStyleSheet(
+            "QFrame#AssessmentCreateCard{background:#FFFFFF;"
+            "border:1px solid #E2E8F0;border-radius:12px;}"
+        )
+        card_layout = QVBoxLayout(form_card)
+        card_layout.setContentsMargins(16, 14, 16, 14)
+        card_layout.setSpacing(10)
+        card_layout.addWidget(QLabel("Tạo bài thi"))
 
         form = QFormLayout()
+        form.setSpacing(8)
         self._assessment_title = QLineEdit()
         self._assessment_title.setPlaceholderText("Tên bài thi")
         self._assessment_description = QTextEdit()
-        self._assessment_description.setMaximumHeight(60)
+        self._assessment_description.setMaximumHeight(72)
+        self._assessment_description.setPlaceholderText("Mô tả ngắn")
         self._assessment_duration = QSpinBox()
         self._assessment_duration.setRange(1, 600)
         self._assessment_duration.setValue(60)
         self._assessment_skill = QComboBox()
-        self._assessment_skill.addItem(
-            "Không gắn kỹ năng — không đủ điều kiện cấp chứng chỉ", None
-        )
+        self._assessment_skill.addItem("Không gắn kỹ năng", None)
         form.addRow("Tên bài thi *", self._assessment_title)
         form.addRow("Mô tả", self._assessment_description)
-        form.addRow("Thời lượng (phút)", self._assessment_duration)
-        form.addRow("Kỹ năng đánh giá", self._assessment_skill)
+        form.addRow("Thời lượng", self._assessment_duration)
+        form.addRow("Kỹ năng", self._assessment_skill)
         self._question_author = QComboBox()
         self._question_author_status = StatusBanner(tab)
         form.addRow("Expert soạn câu hỏi *", self._question_author)
         form.addRow(self._question_author_status)
-        layout.addLayout(form)
+        card_layout.addLayout(form)
 
         question_group = QVBoxLayout()
-        question_group.addWidget(QLabel("Thêm câu hỏi trắc nghiệm"))
+        question_group.setSpacing(8)
         self._question_prompt = QLineEdit()
-        self._question_prompt.setPlaceholderText("Nội dung câu hỏi *")
+        self._question_prompt.setPlaceholderText("Nội dung câu hỏi")
         question_group.addWidget(self._question_prompt)
-
         options_row = QHBoxLayout()
         self._question_options: list[QLineEdit] = []
         for letter in ("A", "B", "C", "D"):
@@ -301,30 +342,25 @@ class CompanyRecruitmentScreen(QWidget):
             option.setPlaceholderText(f"Đáp án {letter}")
             self._question_options.append(option)
             options_row.addWidget(option)
+        question_group.addLayout(options_row)
         self._correct_option = QComboBox()
         for index, letter in enumerate(("A", "B", "C", "D")):
             self._correct_option.addItem(f"Đáp án đúng: {letter}", index)
-        options_row.addWidget(self._correct_option)
+        question_group.addWidget(self._correct_option)
         self._question_add = QPushButton("Thêm câu hỏi")
         self._question_add.setStyleSheet(secondary_button_style(font_size=12))
         self._question_add.clicked.connect(self._add_question)
-        options_row.addWidget(self._question_add)
-        question_group.addLayout(options_row)
-
+        question_group.addWidget(self._question_add, 0, Qt.AlignmentFlag.AlignRight)
+        card_layout.addLayout(question_group)
         self._questions_table = self._make_table(
-            ["Câu hỏi", "Các phương án", "Đáp án đúng"]
+            ["Câu hỏi", "Phương án", "Đáp án đúng"]
         )
+        self._questions_table.setMinimumHeight(150)
+        card_layout.addWidget(self._questions_table)
         self._question_remove = QPushButton("Xoá câu hỏi đã chọn")
         self._question_remove.setStyleSheet(secondary_button_style(font_size=12))
         self._question_remove.clicked.connect(self._remove_question)
-        question_group.addWidget(self._questions_table)
-        question_group.addWidget(self._question_remove, alignment=Qt.AlignmentFlag.AlignRight)
-        layout.addLayout(question_group, stretch=1)
-
-        actions = QHBoxLayout()
-        self._assessment_refresh = QPushButton("Tải bài thi")
-        self._assessment_refresh.setStyleSheet(secondary_button_style(font_size=12))
-        self._assessment_refresh.clicked.connect(self.refresh_assessments)
+        card_layout.addWidget(self._question_remove, 0, Qt.AlignmentFlag.AlignRight)
         self._assessment_create = QPushButton("Tạo bài thi")
         self._assessment_create.setStyleSheet(
             primary_button_style(font_size=12, padding="8px 14px")
@@ -334,10 +370,15 @@ class CompanyRecruitmentScreen(QWidget):
             self._question_author_changed
         )
         self._assessment_create.clicked.connect(self._create_assessment)
-        actions.addWidget(self._assessment_refresh)
-        actions.addStretch()
-        actions.addWidget(self._assessment_create)
-        layout.addLayout(actions)
+        card_layout.addWidget(self._assessment_create, 0, Qt.AlignmentFlag.AlignRight)
+        form_layout.addWidget(form_card)
+        form_layout.addStretch()
+        form_scroll.setWidget(form_container)
+        splitter.addWidget(form_scroll)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([500, 340])
+        layout.addWidget(splitter, 1)
         return tab
 
     def _build_invitations_tab(self) -> QWidget:

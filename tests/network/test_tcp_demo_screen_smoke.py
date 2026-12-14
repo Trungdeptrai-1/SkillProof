@@ -38,12 +38,9 @@ class TestTCPDemoScreenInit:
     def test_defaults(self, qt_app):
         from client.views.tcp_demo_screen import TCPDemoScreen
         screen = TCPDemoScreen()
-        assert screen._host_edit.text() == "127.0.0.1"
-        assert screen._port_edit.text() == "5055"
-        assert not screen._btn_connect.isEnabled() or screen._btn_connect.isEnabled()
-        # Nút login phải enable, logout disable trước khi đăng nhập
-        assert screen._btn_login.isEnabled()
-        assert not screen._btn_logout.isEnabled()
+        assert "127.0.0.1" in screen._host_label.text()
+        assert "5055" in screen._host_label.text()
+        assert screen._btn_ping.isEnabled()
         screen.cleanup()
 
     def test_back_button_exists(self, qt_app):
@@ -53,18 +50,18 @@ class TestTCPDemoScreenInit:
         assert "Quay lại" in screen._btn_back.text()
         screen.cleanup()
 
-    def test_six_tabs(self, qt_app):
+    def test_diagnostic_has_no_duplicate_business_tabs(self, qt_app):
         from client.views.tcp_demo_screen import TCPDemoScreen
         screen = TCPDemoScreen()
-        assert screen._tabs.count() == 6
+        assert screen._tabs is None
+        assert "Việc làm" not in screen._log_view.toPlainText()
+        assert "Ứng tuyển" not in screen._log_view.toPlainText()
         screen.cleanup()
 
-    def test_worker_thread_started(self, qt_app):
+    def test_diagnostic_has_no_second_socket(self, qt_app):
         from client.views.tcp_demo_screen import TCPDemoScreen
         screen = TCPDemoScreen()
-        assert screen._thread.isRunning()
-        screen._thread.quit()
-        screen._thread.wait(1000)
+        assert not hasattr(screen, "_thread")
         screen.cleanup()
 
     def test_no_sqlite_import(self, qt_app):

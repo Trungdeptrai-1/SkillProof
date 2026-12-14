@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 from typing import Any
 
 from server.network.session_manager import TCPSessionManager
@@ -30,6 +31,7 @@ PROTOCOL_VERSION = "1.0"
 
 # Singleton session store
 _sessions = TCPSessionManager.instance()
+_dispatch_lock = threading.RLock()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -72,6 +74,213 @@ def handle_server_info(
 ) -> tuple[dict[str, Any], str | None]:
     """Trả thông tin cơ bản của server — không lộ thông tin nhạy cảm."""
     try:
+        if action == "MARKETPLACE_GET_DISCOVERABLE":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới có trạng thái quyền riêng tư."
+            row = connection.execute(
+                "SELECT is_discoverable FROM candidate_profiles WHERE user_id=?",
+                (session.user_id,),
+            ).fetchone()
+            return {"discoverable": bool(row["is_discoverable"]) if row is not None else False}, None
+        if action == "MARKETPLACE_SET_DISCOVERABLE":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới thay đổi quyền riêng tư."
+            visible = payload.get("visible")
+            if not isinstance(visible, bool):
+                return {}, "visible phải là boolean."
+            connection.execute(
+                """
+                INSERT INTO candidate_profiles(user_id,headline,is_discoverable)
+                VALUES(?, '', ?)
+                ON CONFLICT(user_id) DO UPDATE SET is_discoverable=excluded.is_discoverable
+                """,
+                (session.user_id, 1 if visible else 0),
+            )
+            connection.commit()
+            return {"discoverable": visible, "message": "Đã cập nhật quyền riêng tư."}, None
+        if action == "MARKETPLACE_DISCOVER_CANDIDATES":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới tìm ứng viên."
+            search = str(payload.get("search") or "").strip()
+            sql = """
+                SELECT u.id,u.full_name,u.email,cp.headline,cp.bio,cp.portfolio_url,
+                       cp.years_experience,cp.is_discoverable
+                FROM users u
+                JOIN candidate_profiles cp ON cp.user_id=u.id
+                WHERE u.role='candidate' AND u.is_active=1
+            """
+            params: list[Any] = []
+            if search:
+                sql += " AND (u.full_name LIKE ? OR u.email LIKE ? OR cp.headline LIKE ?)"
+                pattern = f"%{search}%"
+                params.extend((pattern, pattern, pattern))
+            sql += " AND cp.is_discoverable=1 ORDER BY u.full_name"
+            rows = connection.execute(sql, tuple(params)).fetchall()
+            return {"candidates": _rows_to_list(rows)}, None
+        if action == "EXAM_OPEN":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới mở bài thi."
+            invitation_id = payload.get("invitation_id")
+            if not isinstance(invitation_id, int) or isinstance(invitation_id, bool):
+                return {}, "invitation_id không hợp lệ."
+            invitation = connection.execute(
+                """
+                SELECT ri.*,ep.title,ep.duration_min
+                FROM recruitment_invitations ri
+                JOIN exam_papers ep ON ep.id=ri.exam_paper_id
+                WHERE ri.id=? AND ri.candidate_id=? AND ri.status!='cancelled'
+                """,
+                (invitation_id, session.user_id),
+            ).fetchone()
+            if invitation is None:
+                return {}, "Không tìm thấy lời mời bài thi thuộc ứng viên."
+            exam_session_id = invitation["exam_session_id"]
+            if exam_session_id is None:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO exam_sessions(
+                        exam_paper_id,candidate_id,company_id,status,duration_min
+                    ) VALUES(?,?,?,?,?)
+                    """,
+                    (
+                        invitation["exam_paper_id"],
+                        session.user_id,
+                        invitation["company_id"],
+                        "in_progress",
+                        invitation["duration_min"],
+                    ),
+                )
+                exam_session_id = int(cursor.lastrowid)
+                connection.execute(
+                    "UPDATE recruitment_invitations SET exam_session_id=?,status='accepted' WHERE id=?",
+                    (exam_session_id, invitation_id),
+                )
+                connection.commit()
+            questions = connection.execute(
+                """
+                SELECT qb.id,qb.prompt,epq.points
+                FROM exam_paper_questions epq
+                JOIN question_bank qb ON qb.id=epq.question_id
+                WHERE epq.exam_paper_id=?
+                ORDER BY epq.id
+                """,
+                (invitation["exam_paper_id"],),
+            ).fetchall()
+            result_questions = []
+            for question in questions:
+                options = connection.execute(
+                    "SELECT id,content FROM question_options WHERE question_id=? ORDER BY id",
+                    (question["id"],),
+                ).fetchall()
+                saved = connection.execute(
+                    """
+                    SELECT selected_option_id FROM exam_answers
+                    WHERE exam_session_id=? AND question_id=?
+                    """,
+                    (exam_session_id, question["id"]),
+                ).fetchone()
+                result_questions.append({
+                    "id": question["id"],
+                    "prompt": question["prompt"],
+                    "options": [
+                        {"id": option["id"], "text": option["content"]}
+                        for option in options
+                    ],
+                    "selected_option_id": saved["selected_option_id"] if saved is not None else None,
+                })
+            return {
+                "exam": {
+                    "invitation_id": invitation_id,
+                    "title": invitation["title"],
+                    "duration_minutes": invitation["duration_min"],
+                    "questions": result_questions,
+                }
+            }, None
+        if action == "EXAM_SAVE_ANSWER":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới lưu đáp án."
+            session_id = payload.get("session_id")
+            question_id = payload.get("question_id")
+            option_id = payload.get("selected_option_id")
+            if not all(isinstance(value, int) and not isinstance(value, bool) and value > 0
+                       for value in (session_id, question_id, option_id)):
+                return {}, "Mã phiên, câu hỏi và đáp án không hợp lệ."
+            owned = connection.execute(
+                "SELECT id FROM exam_sessions WHERE id=? AND candidate_id=? AND status='in_progress'",
+                (session_id, session.user_id),
+            ).fetchone()
+            if owned is None:
+                return {}, "Phiên thi không thuộc ứng viên hoặc đã kết thúc."
+            option_owned = connection.execute(
+                """
+                SELECT 1 FROM question_options qo
+                JOIN exam_paper_questions epq ON epq.question_id=qo.question_id
+                JOIN exam_sessions es ON es.exam_paper_id=epq.exam_paper_id
+                WHERE es.id=? AND qo.question_id=? AND qo.id=?
+                """,
+                (session_id, question_id, option_id),
+            ).fetchone()
+            if option_owned is None:
+                return {}, "Đáp án không thuộc câu hỏi của phiên thi."
+            connection.execute(
+                """
+                INSERT INTO exam_answers(exam_session_id,question_id,selected_option_id)
+                VALUES(?,?,?)
+                ON CONFLICT(exam_session_id,question_id) DO UPDATE SET
+                    selected_option_id=excluded.selected_option_id,
+                    updated_at=datetime('now','localtime')
+                """,
+                (session_id, question_id, option_id),
+            )
+            connection.commit()
+            return {"message": "Đã lưu đáp án."}, None
+        if action == "EXAM_SUBMIT":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới nộp bài."
+            session_id = payload.get("session_id")
+            if not isinstance(session_id, int) or isinstance(session_id, bool):
+                return {}, "session_id không hợp lệ."
+            owned = connection.execute(
+                "SELECT id FROM exam_sessions WHERE id=? AND candidate_id=? AND status='in_progress'",
+                (session_id, session.user_id),
+            ).fetchone()
+            if owned is None:
+                return {}, "Phiên thi không thuộc ứng viên hoặc đã kết thúc."
+            connection.execute(
+                "UPDATE exam_sessions SET status='submitted',submitted_at=datetime('now','localtime') WHERE id=?",
+                (session_id,),
+            )
+            connection.commit()
+            return {"message": "Đã nộp bài.", "session_id": session_id}, None
+        if action == "EXAM_RESULT":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới xem kết quả của mình."
+            session_id = payload.get("session_id")
+            if not isinstance(session_id, int) or isinstance(session_id, bool):
+                return {}, "session_id không hợp lệ."
+            row = connection.execute(
+                """
+                SELECT es.id,es.status,es.score,es.total_points,
+                       es.submitted_at,es.released_at
+                FROM exam_sessions es
+                WHERE es.id=? AND es.candidate_id=?
+                """,
+                (session_id, session.user_id),
+            ).fetchone()
+            if row is None:
+                return {}, "Không tìm thấy kết quả thuộc ứng viên."
+            if row["status"] not in ("released", "completed"):
+                return {"result": {"session_id": session_id, "status": row["status"], "released": False}}, None
+            return {
+                "result": {
+                    "session_id": session_id,
+                    "status": row["status"],
+                    "released": True,
+                    "score": row["score"],
+                    "max_score": row["total_points"],
+                    "submitted_at": row["submitted_at"],
+                }
+            }, None
         from app.utils.constants import APP_NAME, APP_VERSION
     except Exception:
         APP_NAME = "SkillProof"
@@ -221,11 +430,1468 @@ def handle_login(
         "session_token": token,
         "user": {
             "user_id":   row["id"],
+            "id":        row["id"],
+            "username":  email.split("@", 1)[0],
             "email":     row["email"],
             "full_name": row["full_name"],
             "role":      row["role"],
         },
     }, None
+
+
+def handle_setup_action(
+    action: str,
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    if action == "SETUP_STATUS":
+        row = connection.execute(
+            "SELECT value FROM app_settings WHERE key='setup_done'"
+        ).fetchone()
+        setup_done = bool(row and str(row["value"]) == "1")
+        return {"setup_done": setup_done}, None
+    if action == "SETUP_CREATE_ADMIN":
+        row = connection.execute(
+            "SELECT value FROM app_settings WHERE key='setup_done'"
+        ).fetchone()
+        if row and str(row["value"]) == "1":
+            return {}, "Máy chủ đã hoàn tất thiết lập."
+        full_name = str(payload.get("full_name") or "").strip()
+        email = str(payload.get("email") or "").strip()
+        password = payload.get("password")
+        confirm_password = payload.get("confirm_password")
+        if not full_name or not email or not isinstance(password, str) or password != confirm_password:
+            return {}, "Thông tin thiết lập quản trị không hợp lệ."
+        from app.utils.helpers import hash_password, is_strong_password, is_valid_email
+        if not is_valid_email(email):
+            return {}, "Email quản trị không hợp lệ."
+        strong, _ = is_strong_password(password)
+        if not strong:
+            return {}, "Mật khẩu quản trị không đủ mạnh."
+        try:
+            cursor = connection.execute(
+                """
+                INSERT INTO users(username,email,password,full_name,role,is_active,is_deleted)
+                VALUES(?,?,?,?,'admin',1,0)
+                """,
+                (email.split("@", 1)[0], email, hash_password(password), full_name),
+            )
+            connection.execute(
+                "INSERT OR REPLACE INTO app_settings(key,value) VALUES('setup_done','1')"
+            )
+            connection.commit()
+        except sqlite3.Error as exc:
+            logger.error("SETUP_CREATE_ADMIN: %s", exc)
+            return {}, "Không thể thiết lập quản trị trên máy chủ."
+        return {"message": "Đã thiết lập quản trị.", "admin_id": int(cursor.lastrowid)}, None
+    return {}, "Action thiết lập không được hỗ trợ."
+
+
+def handle_register(
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    from app.utils.helpers import hash_password, is_strong_password, is_valid_email
+
+    full_name = str(payload.get("full_name") or "").strip()
+    email = str(payload.get("email") or "").strip()
+    password = payload.get("password")
+    confirm_password = payload.get("confirm_password")
+    if not full_name:
+        return {}, "Vui lòng nhập họ và tên."
+    if not email or not is_valid_email(email):
+        return {}, "Địa chỉ email không hợp lệ."
+    if not isinstance(password, str) or not isinstance(confirm_password, str):
+        return {}, "Mật khẩu đăng ký không hợp lệ."
+    if password != confirm_password:
+        return {}, "Mật khẩu xác nhận không khớp."
+    strong, _ = is_strong_password(password)
+    if not strong:
+        return {}, "Mật khẩu không đủ mạnh."
+    try:
+        existing = connection.execute(
+            "SELECT id FROM users WHERE email=?",
+            (email,),
+        ).fetchone()
+        if existing is not None:
+            return {}, "Email này đã được sử dụng."
+        username = email.split("@", 1)[0]
+        base_username = username
+        suffix = 1
+        while connection.execute(
+            "SELECT id FROM users WHERE username=?",
+            (username,),
+        ).fetchone() is not None:
+            suffix += 1
+            username = f"{base_username}{suffix}"
+        cursor = connection.execute(
+            """
+            INSERT INTO users(
+                username,email,password,full_name,role,is_active,is_deleted
+            ) VALUES(?,?,?,?,'candidate',1,0)
+            """,
+            (username, email, hash_password(password), full_name),
+        )
+        connection.commit()
+        user_id = int(cursor.lastrowid)
+    except sqlite3.Error as exc:
+        logger.error("REGISTER: lỗi SQLite: %s", exc)
+        return {}, "Không thể tạo tài khoản trên máy chủ."
+    return {
+        "message": "Đăng ký thành công. Vui lòng đăng nhập.",
+        "user": {
+            "id": user_id,
+            "username": username,
+            "email": email,
+            "full_name": full_name,
+            "role": "candidate",
+        },
+    }, None
+
+
+def _require_session(payload: dict[str, Any]) -> Any | None:
+    token = payload.get("session_token")
+    return _sessions.get_session(token) if isinstance(token, str) else None
+
+
+def handle_profile_get(
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    session = _require_session(payload)
+    if session is None:
+        return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+    table_by_role = {
+        "candidate": "candidate_profiles",
+        "company": "company_profiles",
+        "expert": "expert_profiles",
+    }
+    table = table_by_role.get(session.role)
+    if table is None:
+        return {}, "Vai trò này không có hồ sơ."
+    try:
+        row = connection.execute(
+            f"SELECT * FROM {table} WHERE user_id=?",
+            (session.user_id,),
+        ).fetchone()
+    except sqlite3.Error as exc:
+        logger.error("PROFILE_GET: lỗi SQLite: %s", exc)
+        return {}, "Không thể tải hồ sơ."
+    return {"profile": _safe_dict(row) if row is not None else None}, None
+
+
+def handle_profile_save(
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    session = _require_session(payload)
+    if session is None:
+        return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+    try:
+        if session.role == "candidate":
+            values = (
+                str(payload.get("headline") or "").strip(),
+                str(payload.get("bio") or "").strip(),
+                str(payload.get("portfolio_url") or "").strip(),
+                payload.get("years_experience"),
+                session.user_id,
+            )
+            connection.execute(
+                """
+                INSERT INTO candidate_profiles(user_id,headline,bio,portfolio_url,years_experience)
+                VALUES(?,?,?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    headline=excluded.headline,bio=excluded.bio,
+                    portfolio_url=excluded.portfolio_url,
+                    years_experience=excluded.years_experience,
+                    updated_at=datetime('now','localtime')
+                """,
+                values,
+            )
+        elif session.role == "company":
+            values = (
+                str(payload.get("company_name") or "").strip(),
+                str(payload.get("industry") or "").strip(),
+                str(payload.get("website") or "").strip(),
+                str(payload.get("description") or "").strip(),
+                str(payload.get("tax_code") or "").strip(),
+                str(payload.get("address") or "").strip(),
+                session.user_id,
+            )
+            if not values[0]:
+                return {}, "Tên doanh nghiệp không được để trống."
+            connection.execute(
+                """
+                INSERT INTO company_profiles(user_id,company_name,industry,website,description,tax_code,address)
+                VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    company_name=excluded.company_name,industry=excluded.industry,
+                    website=excluded.website,description=excluded.description,
+                    tax_code=excluded.tax_code,address=excluded.address,
+                    updated_at=datetime('now','localtime')
+                """,
+                values,
+            )
+        elif session.role == "expert":
+            values = (
+                str(payload.get("title") or "").strip(),
+                str(payload.get("bio") or "").strip(),
+                str(payload.get("specialization") or "").strip(),
+                payload.get("hourly_rate"),
+                str(payload.get("availability") or "available"),
+                session.user_id,
+            )
+            if not values[0]:
+                return {}, "Chức danh chuyên gia không được để trống."
+            connection.execute(
+                """
+                INSERT INTO expert_profiles(user_id,title,bio,specialization,hourly_rate,availability)
+                VALUES(?,?,?,?,?,?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    title=excluded.title,bio=excluded.bio,
+                    specialization=excluded.specialization,hourly_rate=excluded.hourly_rate,
+                    availability=excluded.availability,updated_at=datetime('now','localtime')
+                """,
+                values,
+            )
+        else:
+            return {}, "Vai trò này không có hồ sơ."
+        connection.commit()
+    except sqlite3.Error as exc:
+        logger.error("PROFILE_SAVE: lỗi SQLite: %s", exc)
+        return {}, "Không thể lưu hồ sơ."
+    return {"message": "Đã lưu hồ sơ.", "profile": {"user_id": session.user_id}}, None
+
+
+def handle_admin_action(
+    action: str,
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    session = _require_session(payload)
+    if session is None:
+        return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+    if session.role != "admin":
+        return {}, "Chỉ quản trị viên mới được phép thao tác."
+    try:
+        if action == "ADMIN_STATISTICS":
+            stats = {
+                "total_users": connection.execute("SELECT COUNT(*) FROM users").fetchone()[0],
+                "active_users": connection.execute("SELECT COUNT(*) FROM users WHERE is_active=1").fetchone()[0],
+                "inactive_users": connection.execute("SELECT COUNT(*) FROM users WHERE is_active=0").fetchone()[0],
+            }
+            stats["users_by_role"] = {}
+            for row in connection.execute(
+                "SELECT role, COUNT(*) AS count FROM users GROUP BY role"
+            ).fetchall():
+                stats["users_by_role"][row["role"]] = row["count"]
+            return {"statistics": stats}, None
+        if action == "ADMIN_LIST_USERS":
+            search = str(payload.get("search") or "").strip()
+            role = payload.get("role")
+            active = payload.get("is_active")
+            clauses: list[str] = []
+            params: list[Any] = []
+            if search:
+                clauses.append("(full_name LIKE ? OR email LIKE ? OR username LIKE ?)")
+                pattern = f"%{search}%"
+                params.extend((pattern, pattern, pattern))
+            if isinstance(role, str):
+                clauses.append("role=?")
+                params.append(role)
+            if isinstance(active, bool):
+                clauses.append("is_active=?")
+                params.append(1 if active else 0)
+            sql = "SELECT id,username,email,full_name,role,is_active,created_at,updated_at,is_deleted FROM users"
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
+            sql += " ORDER BY id DESC"
+            rows = connection.execute(sql, tuple(params)).fetchall()
+            return {"users": _rows_to_list(rows)}, None
+        if action == "ADMIN_SET_USER_ACTIVE":
+            user_id = payload.get("user_id")
+            active = payload.get("is_active")
+            if not isinstance(user_id, int) or isinstance(user_id, bool):
+                return {}, "user_id không hợp lệ."
+            if not isinstance(active, bool):
+                return {}, "is_active phải là boolean."
+            row = connection.execute(
+                "SELECT role,is_active FROM users WHERE id=?",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return {}, "Không tìm thấy người dùng."
+            if row["role"] == "admin" and not active:
+                active_admins = connection.execute(
+                    "SELECT COUNT(*) FROM users WHERE role='admin' AND is_active=1"
+                ).fetchone()[0]
+                if active_admins <= 1:
+                    return {}, "Không thể khóa quản trị viên hoạt động cuối cùng."
+            connection.execute(
+                "UPDATE users SET is_active=?,updated_at=datetime('now','localtime') WHERE id=?",
+                (1 if active else 0, user_id),
+            )
+            connection.commit()
+            return {"message": "Đã cập nhật trạng thái người dùng.", "user_id": user_id}, None
+        if action == "ADMIN_LIST_SKILLS":
+            search = str(payload.get("search") or "").strip()
+            sql = "SELECT * FROM skills"
+            params: tuple[Any, ...] = ()
+            if search:
+                sql += " WHERE name LIKE ? OR category LIKE ?"
+                pattern = f"%{search}%"
+                params = (pattern, pattern)
+            sql += " ORDER BY id DESC"
+            rows = connection.execute(sql, params).fetchall()
+            return {"skills": _rows_to_list(rows)}, None
+        if action in ("ADMIN_CREATE_SKILL", "ADMIN_UPDATE_SKILL", "ADMIN_SET_SKILL_ACTIVE"):
+            name = str(payload.get("name") or "").strip()
+            if action == "ADMIN_CREATE_SKILL":
+                if not name:
+                    return {}, "Tên kỹ năng không được để trống."
+                cursor = connection.execute(
+                    """
+                    INSERT INTO skills(name,description,category,level,is_active)
+                    VALUES(?,?,?,?,1)
+                    """,
+                    (
+                        name,
+                        str(payload.get("description") or "").strip(),
+                        str(payload.get("category") or "").strip(),
+                        str(payload.get("level") or "beginner"),
+                    ),
+                )
+                connection.commit()
+                return {"skill_id": int(cursor.lastrowid), "message": "Đã tạo kỹ năng."}, None
+            skill_id = payload.get("skill_id")
+            if not isinstance(skill_id, int) or isinstance(skill_id, bool):
+                return {}, "skill_id không hợp lệ."
+            if action == "ADMIN_SET_SKILL_ACTIVE":
+                active = payload.get("is_active")
+                if not isinstance(active, bool):
+                    return {}, "is_active phải là boolean."
+                connection.execute(
+                    "UPDATE skills SET is_active=?,updated_at=datetime('now','localtime') WHERE id=?",
+                    (1 if active else 0, skill_id),
+                )
+                connection.commit()
+                return {"message": "Đã cập nhật kỹ năng.", "skill_id": skill_id}, None
+            if not name:
+                return {}, "Tên kỹ năng không được để trống."
+            connection.execute(
+                """
+                UPDATE skills SET name=?,description=?,category=?,level=?,
+                    updated_at=datetime('now','localtime') WHERE id=?
+                """,
+                (
+                    name,
+                    str(payload.get("description") or "").strip(),
+                    str(payload.get("category") or "").strip(),
+                    str(payload.get("level") or "beginner"),
+                    skill_id,
+                ),
+            )
+            connection.commit()
+            return {"message": "Đã cập nhật kỹ năng.", "skill_id": skill_id}, None
+    except sqlite3.Error as exc:
+        logger.error("%s: lỗi SQLite: %s", action, exc)
+        return {}, "Lỗi cơ sở dữ liệu trên máy chủ."
+    return {}, "Action quản trị không được hỗ trợ."
+
+
+def handle_manual_action(
+    action: str,
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    session = _require_session(payload)
+    if session is None:
+        return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+    try:
+        if action == "MANUAL_LIST_ASSIGNMENTS":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới xem bài tự luận/Coding."
+            rows = connection.execute(
+                """
+                SELECT es.id,ep.title,ep.status,ep.duration_min,
+                       es.status AS session_status,
+                       COUNT(qb.id) AS question_count
+                FROM exam_sessions es
+                JOIN exam_papers ep ON ep.id=es.exam_paper_id
+                LEFT JOIN exam_paper_questions epq ON epq.exam_paper_id=ep.id
+                LEFT JOIN question_bank qb ON qb.id=epq.question_id
+                WHERE es.candidate_id=? AND qb.question_type IN ('essay','coding')
+                GROUP BY es.id ORDER BY es.id DESC
+                """,
+                (session.user_id,),
+            ).fetchall()
+            assignments = []
+            for row in rows:
+                session_status = str(row["session_status"] or "")
+                kind = "essay"
+                assignments.append({
+                    "id": row["id"],
+                    "title": row["title"],
+                    "kind": kind,
+                    "prompt": "Hoàn thành bài tự luận hoặc Coding được giao.",
+                    "status": "released" if session_status == "released" else "in_progress" if session_status in ("in_progress","submitted","grading") else session_status,
+                    "duration_minutes": row["duration_min"],
+                    "supported_languages": ["python3"],
+                })
+            return {"assignments": assignments}, None
+        if action == "MANUAL_SAVE_RESPONSE":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới lưu bài tự luận/Coding."
+            session_id = payload.get("session_id")
+            question_id = payload.get("question_id")
+            answer_text = payload.get("answer_text")
+            answer_code = payload.get("answer_code")
+            language = payload.get("programming_language")
+            if not all(isinstance(value, int) and not isinstance(value, bool) for value in (session_id, question_id)):
+                return {}, "session_id hoặc question_id không hợp lệ."
+            owned = connection.execute(
+                "SELECT id FROM exam_sessions WHERE id=? AND candidate_id=? AND status='in_progress'",
+                (session_id, session.user_id),
+            ).fetchone()
+            if owned is None:
+                return {}, "Phiên bài làm không thuộc ứng viên hoặc đã kết thúc."
+            if answer_text is not None and not isinstance(answer_text, str):
+                return {}, "answer_text không hợp lệ."
+            if answer_code is not None and not isinstance(answer_code, str):
+                return {}, "answer_code không hợp lệ."
+            connection.execute(
+                """
+                INSERT INTO exam_answers(exam_session_id,question_id,answer_text,answer_code)
+                VALUES(?,?,?,?)
+                ON CONFLICT(exam_session_id,question_id) DO UPDATE SET
+                    answer_text=excluded.answer_text,answer_code=excluded.answer_code,
+                    graded_at=NULL
+                """,
+                (session_id, question_id, answer_text, answer_code),
+            )
+            connection.commit()
+            return {"message": "Đã lưu bài làm."}, None
+        if action == "MANUAL_SUBMIT":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới nộp bài."
+            session_id = payload.get("session_id")
+            if not isinstance(session_id, int) or isinstance(session_id, bool):
+                return {}, "session_id không hợp lệ."
+            cursor = connection.execute(
+                "UPDATE exam_sessions SET status='submitted',submitted_at=datetime('now','localtime') WHERE id=? AND candidate_id=? AND status='in_progress'",
+                (session_id, session.user_id),
+            )
+            if cursor.rowcount == 0:
+                return {}, "Không thể nộp phiên bài làm."
+            connection.commit()
+            return {"message": "Đã nộp bài."}, None
+        if action == "MANUAL_RESULT":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới xem kết quả."
+            session_id = payload.get("session_id")
+            row = connection.execute(
+                "SELECT * FROM exam_sessions WHERE id=? AND candidate_id=?",
+                (session_id, session.user_id),
+            ).fetchone()
+            if row is None:
+                return {}, "Không tìm thấy bài làm."
+            released = str(row["status"]) == "released"
+            return {
+                "result": {
+                    "released": released,
+                    "score": row["score"] if released else None,
+                    "max_score": row["total_points"] if released else None,
+                    "feedback": "",
+                }
+            }, None
+        if action == "MANUAL_LIST_GRADING":
+            if session.role not in ("company", "expert"):
+                return {}, "Chỉ Company/Expert mới chấm bài."
+            rows = connection.execute(
+                """
+                SELECT ea.id,ea.exam_session_id,ea.question_id,ea.answer_text,ea.answer_code,
+                       ea.score,ea.feedback,
+                       es.status,u.full_name,ep.title,qb.question_type,qb.title,qb.content,qb.points
+                FROM exam_answers ea
+                JOIN exam_sessions es ON es.id=ea.exam_session_id
+                JOIN users u ON u.id=es.candidate_id
+                JOIN exam_papers ep ON ep.id=es.exam_paper_id
+                JOIN question_bank qb ON qb.id=ea.question_id
+                WHERE es.status IN ('submitted','grading','graded')
+                  AND (ep.created_by=? OR qb.expert_id=?)
+                ORDER BY ea.id DESC
+                """,
+                (session.user_id, session.user_id),
+            ).fetchall()
+            submissions = []
+            for row in rows:
+                kind = str(row["question_type"]) if row["question_type"] in ("essay","coding") else "essay"
+                submitted_answer = row["answer_code"] if row["answer_code"] is not None else row["answer_text"]
+                submissions.append({
+                    "id": row["id"],
+                    "candidate_name": row["full_name"],
+                    "assessment_title": row["title"],
+                    "kind": kind,
+                    "prompt": row["content"] or row["title"],
+                    "submitted_answer": submitted_answer or "",
+                    "status": "grading" if row["status"] == "submitted" else row["status"],
+                    "max_score": row["points"],
+                    "language": "",
+                    "feedback": row["feedback"] or "",
+                    "score": row["score"],
+                })
+            return {"submissions": submissions}, None
+        if action in ("MANUAL_SAVE_GRADE", "MANUAL_RELEASE"):
+            if session.role not in ("company", "expert"):
+                return {}, "Chỉ Company/Expert mới chấm hoặc công bố."
+            answer_id = payload.get("submission_id")
+            if not isinstance(answer_id, int) or isinstance(answer_id, bool):
+                return {}, "submission_id không hợp lệ."
+            if action == "MANUAL_SAVE_GRADE":
+                score = payload.get("score")
+                feedback = str(payload.get("feedback") or "").strip()
+                if not isinstance(score, (int,float)) or isinstance(score,bool):
+                    return {}, "Điểm không hợp lệ."
+                cursor = connection.execute(
+                    """
+                    UPDATE exam_answers SET score=?,feedback=?,is_graded=1,graded_by=?
+                    WHERE id=?
+                    """,
+                    (float(score), feedback, session.user_id, answer_id),
+                )
+                if cursor.rowcount == 0:
+                    return {}, "Không tìm thấy bài nộp."
+                connection.commit()
+                return {"message": "Đã lưu điểm và nhận xét."}, None
+            cursor = connection.execute(
+                """
+                UPDATE exam_sessions SET status='released',released_at=datetime('now','localtime')
+                WHERE id=(SELECT exam_session_id FROM exam_answers WHERE id=?)
+                  AND status='graded'
+                """,
+                (answer_id,),
+            )
+            if cursor.rowcount == 0:
+                return {}, "Chưa đủ điều kiện công bố kết quả."
+            connection.commit()
+            return {"message": "Đã công bố kết quả."}, None
+    except sqlite3.Error as exc:
+        logger.error("%s: lỗi SQLite: %s", action, exc)
+        return {}, "Lỗi cơ sở dữ liệu giám sát/bài làm."
+    return {}, "Action bài tự luận/Coding không được hỗ trợ."
+
+
+def handle_monitor_action(
+    action: str,
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    session = _require_session(payload)
+    if session is None:
+        return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+    if session.role != "candidate":
+        return {}, "Chỉ ứng viên mới sử dụng giám sát phiên thi."
+    try:
+        if action == "MONITOR_GET_ACTIVE":
+            row = connection.execute(
+                """
+                SELECT es.id,ep.title,es.status,ep.duration_min,
+                       es.started_at,datetime('now','localtime') AS now_text
+                FROM exam_sessions es
+                JOIN exam_papers ep ON ep.id=es.exam_paper_id
+                WHERE es.candidate_id=? AND es.status='in_progress'
+                ORDER BY es.id DESC LIMIT 1
+                """,
+                (session.user_id,),
+            ).fetchone()
+            if row is None:
+                return {"session": None}, None
+            remaining = max(0, int(row["duration_min"]) * 60)
+            return {"session": {
+                "id": row["id"],
+                "title": row["title"],
+                "status": row["status"],
+                "remaining_seconds": remaining,
+            }}, None
+        if action in ("MONITOR_START","MONITOR_STOP","MONITOR_RECORD_EVENT"):
+            session_id = payload.get("session_id")
+            if not isinstance(session_id, int) or isinstance(session_id, bool):
+                return {}, "session_id không hợp lệ."
+            owned = connection.execute(
+                "SELECT id,status FROM exam_sessions WHERE id=? AND candidate_id=?",
+                (session_id, session.user_id),
+            ).fetchone()
+            if owned is None:
+                return {}, "Phiên thi không thuộc ứng viên."
+            if action == "MONITOR_RECORD_EVENT":
+                event_type = str(payload.get("event_type") or "").strip()
+                if event_type not in ("focus_lost","timeout","camera_active","camera_disconnected","camera_ended"):
+                    return {}, "Loại sự kiện giám sát không hợp lệ."
+                details = payload.get("details")
+                if not isinstance(details, dict):
+                    details = {}
+                connection.execute(
+                    """
+                    INSERT INTO exam_session_events(exam_session_id,candidate_id,event_type,is_violation,details_json)
+                    VALUES(?,?,?,?,?)
+                    """,
+                    (
+                        session_id,
+                        session.user_id,
+                        event_type,
+                        str(details),
+                        1 if event_type in ("focus_lost","timeout") else 0,
+                    ),
+                )
+                connection.commit()
+                return {"message": "Đã ghi nhận sự kiện."}, None
+            if action == "MONITOR_START":
+                if not isinstance(payload.get("consent_for_evidence"), bool):
+                    return {}, "consent_for_evidence phải là boolean."
+                if not payload["consent_for_evidence"]:
+                    return {}, "Cần đồng ý trước khi ghi nhận bằng chứng."
+            else:
+                connection.execute(
+                    "UPDATE exam_sessions SET status='completed',completed_at=datetime('now','localtime') WHERE id=?",
+                    (session_id,),
+                )
+                connection.commit()
+            return {"message": "Đã cập nhật phiên giám sát."}, None
+    except sqlite3.Error as exc:
+        logger.error("%s: lỗi SQLite: %s", action, exc)
+        return {}, "Lỗi cơ sở dữ liệu giám sát."
+    return {}, "Action giám sát không được hỗ trợ."
+
+
+def handle_certificate_action(
+    action: str,
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    session = _require_session(payload)
+    if session is None:
+        return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+    try:
+        if action == "CERTIFICATE_VERIFY":
+            code = str(payload.get("cert_code") or "").strip()
+            if not code:
+                return {}, "Mã chứng chỉ không được để trống."
+            row = connection.execute(
+                """
+                SELECT c.*,u.full_name AS subject_name,s.name AS skill_name
+                FROM certificates c
+                JOIN users u ON u.id=c.user_id
+                JOIN skills s ON s.id=c.skill_id
+                WHERE c.cert_code=?
+                """,
+                (code,),
+            ).fetchone()
+            if row is None:
+                return {}, "Không tìm thấy chứng chỉ."
+            return {"certificate": _safe_dict(row)}, None
+        if action == "CERTIFICATE_LIST":
+            if session.role == "candidate":
+                rows = connection.execute(
+                    """
+                    SELECT c.*,u.full_name AS subject_name,s.name AS skill_name
+                    FROM certificates c
+                    JOIN users u ON u.id=c.user_id
+                    JOIN skills s ON s.id=c.skill_id
+                    WHERE c.user_id=? ORDER BY c.issued_at DESC
+                    """,
+                    (session.user_id,),
+                ).fetchall()
+            elif session.role in ("company", "expert", "admin"):
+                rows = connection.execute(
+                    """
+                    SELECT c.*,u.full_name AS subject_name,s.name AS skill_name
+                    FROM certificates c
+                    JOIN users u ON u.id=c.user_id
+                    JOIN skills s ON s.id=c.skill_id
+                    ORDER BY c.issued_at DESC
+                    """,
+                ).fetchall()
+            else:
+                return {}, "Vai trò này không được xem chứng chỉ."
+            return {"certificates": _rows_to_list(rows)}, None
+        if action == "CERTIFICATE_REVOKE_BY_ID":
+            if session.role not in ("company", "expert", "admin"):
+                return {}, "Vai trò này không được thu hồi chứng chỉ."
+            certificate_id = payload.get("certificate_id")
+            if not isinstance(certificate_id, int) or isinstance(certificate_id, bool):
+                return {}, "certificate_id không hợp lệ."
+            cursor = connection.execute(
+                "UPDATE certificates SET status='revoked' WHERE id=?",
+                (certificate_id,),
+            )
+            if cursor.rowcount == 0:
+                return {}, "Không tìm thấy chứng chỉ."
+            connection.commit()
+            return {"message": "Đã thu hồi chứng chỉ."}, None
+        if action in ("CERTIFICATE_ISSUE", "CERTIFICATE_REVOKE"):
+            if session.role not in ("company", "expert", "admin"):
+                return {}, "Vai trò này không được cấp hoặc thu hồi chứng chỉ."
+            user_id = payload.get("user_id")
+            skill_id = payload.get("skill_id")
+            if not isinstance(user_id, int) or isinstance(user_id, bool):
+                return {}, "user_id không hợp lệ."
+            if not isinstance(skill_id, int) or isinstance(skill_id, bool):
+                return {}, "skill_id không hợp lệ."
+            if action == "CERTIFICATE_REVOKE":
+                cursor = connection.execute(
+                    "UPDATE certificates SET status='revoked' WHERE user_id=? AND skill_id=?",
+                    (user_id, skill_id),
+                )
+                if cursor.rowcount == 0:
+                    return {}, "Không tìm thấy chứng chỉ."
+                connection.commit()
+                return {"message": "Đã thu hồi chứng chỉ."}, None
+            import secrets
+            code = f"SP-{secrets.token_hex(6).upper()}"
+            cursor = connection.execute(
+                """
+                INSERT INTO certificates(user_id,skill_id,status,cert_code,score)
+                VALUES(?,?,'active',?,?)
+                ON CONFLICT(user_id,skill_id) DO UPDATE SET
+                    status='active',cert_code=excluded.cert_code,score=excluded.score
+                """,
+                (user_id, skill_id, code, payload.get("score")),
+            )
+            connection.commit()
+            return {"cert_code": code, "message": "Đã cấp chứng chỉ."}, None
+    except sqlite3.Error as exc:
+        logger.error("%s: lỗi SQLite: %s", action, exc)
+        return {}, "Lỗi cơ sở dữ liệu trên máy chủ."
+    return {}, "Action chứng chỉ không được hỗ trợ."
+
+
+def handle_exam_action(
+    action: str,
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    session = _require_session(payload)
+    if session is None:
+        return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+    try:
+        if action == "EXAM_LIST_INVITATIONS":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới xem được lời mời làm bài."
+            rows = connection.execute(
+                """
+                SELECT ri.*,jp.title AS position_title,ep.title AS assessment_title,
+                       ep.duration_min,u.full_name AS company_name
+                FROM recruitment_invitations ri
+                JOIN job_postings jp ON jp.id=ri.job_posting_id
+                JOIN exam_papers ep ON ep.id=ri.exam_paper_id
+                JOIN users u ON u.id=ri.company_id
+                WHERE ri.candidate_id=? ORDER BY ri.created_at DESC
+                """,
+                (session.user_id,),
+            ).fetchall()
+            return {"invitations": _rows_to_list(rows)}, None
+        if action == "EXAM_LIST_COMPANY":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới xem được bài thi."
+            rows = connection.execute(
+                "SELECT * FROM exam_papers WHERE created_by=? ORDER BY id DESC",
+                (session.user_id,),
+            ).fetchall()
+            return {"exams": _rows_to_list(rows)}, None
+        if action == "EXAM_CREATE":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới tạo được bài thi."
+            title = str(payload.get("title") or "").strip()
+            duration = payload.get("duration_min")
+            if not title or not isinstance(duration, int) or isinstance(duration, bool) or duration <= 0:
+                return {}, "Tên bài thi và thời lượng không hợp lệ."
+            cursor = connection.execute(
+                """
+                INSERT INTO exam_papers(title,description,duration_min,total_points,created_by,skill_id,status)
+                VALUES(?,?,?,?,?,?,'draft')
+                """,
+                (
+                    title,
+                    str(payload.get("description") or "").strip(),
+                    duration,
+                    payload.get("total_points", 100),
+                    session.user_id,
+                    payload.get("skill_id"),
+                ),
+            )
+            connection.commit()
+            return {"exam_id": int(cursor.lastrowid), "message": "Đã tạo bài thi."}, None
+        if action == "EXAM_PUBLISH":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới công bố bài thi."
+            exam_id = payload.get("exam_id")
+            if not isinstance(exam_id, int) or isinstance(exam_id, bool):
+                return {}, "exam_id không hợp lệ."
+            cursor = connection.execute(
+                "UPDATE exam_papers SET status='published' WHERE id=? AND created_by=?",
+                (exam_id, session.user_id),
+            )
+            if cursor.rowcount == 0:
+                return {}, "Không tìm thấy bài thi thuộc doanh nghiệp."
+            connection.commit()
+            return {"message": "Đã công bố bài thi."}, None
+        if action == "EXAM_ADD_QUESTION":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới thêm câu hỏi."
+            exam_id = payload.get("exam_id")
+            expert_id = payload.get("expert_id")
+            prompt = str(payload.get("prompt") or "").strip()
+            options = payload.get("options")
+            if not isinstance(exam_id, int) or isinstance(exam_id, bool):
+                return {}, "exam_id không hợp lệ."
+            if not prompt or not isinstance(options, list) or len(options) < 2:
+                return {}, "Câu hỏi phải có nội dung và ít nhất hai đáp án."
+            exam = connection.execute(
+                "SELECT id FROM exam_papers WHERE id=? AND created_by=?",
+                (exam_id, session.user_id),
+            ).fetchone()
+            if exam is None:
+                return {}, "Không tìm thấy bài thi thuộc doanh nghiệp."
+            cursor = connection.execute(
+                """
+                INSERT INTO question_bank(expert_id,skill_id,title,content,question_type,points,is_published)
+                VALUES(?,?,?,?,'multiple_choice',10,1)
+                """,
+                (
+                    expert_id if isinstance(expert_id, int) and not isinstance(expert_id, bool) else session.user_id,
+                    payload.get("skill_id"),
+                    prompt,
+                    prompt,
+                ),
+            )
+            question_id = int(cursor.lastrowid)
+            correct_index = payload.get("correct_option_index")
+            for index, text in enumerate(options):
+                if not isinstance(text, str) or not text.strip():
+                    connection.rollback()
+                    return {}, "Đáp án không được để trống."
+                connection.execute(
+                    "INSERT INTO question_options(question_id,content,is_correct) VALUES(?,?,?)",
+                    (question_id, text.strip(), 1 if index == correct_index else 0),
+                )
+            connection.execute(
+                "INSERT INTO exam_paper_questions(exam_paper_id,question_id,order_index,points) VALUES(?,?,?,10)",
+                (exam_id, question_id, payload.get("order_index", 0)),
+            )
+            connection.commit()
+            return {"question_id": question_id, "message": "Đã thêm câu hỏi."}, None
+        if action == "EXAM_INVITE_CANDIDATE":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới mời ứng viên làm bài."
+            job_id = payload.get("job_posting_id")
+            exam_id = payload.get("exam_id")
+            candidate_id = payload.get("candidate_id")
+            if not all(isinstance(value, int) and not isinstance(value, bool) and value > 0
+                       for value in (job_id, exam_id, candidate_id)):
+                return {}, "job_posting_id, exam_id và candidate_id phải là số nguyên dương."
+            cursor = connection.execute(
+                """
+                INSERT INTO recruitment_invitations(job_posting_id,company_id,candidate_id,exam_paper_id,status)
+                VALUES(?,?,?,?, 'pending')
+                """,
+                (job_id, session.user_id, candidate_id, exam_id),
+            )
+            connection.commit()
+            return {"invitation_id": int(cursor.lastrowid), "message": "Đã gửi lời mời làm bài."}, None
+    except sqlite3.Error as exc:
+        logger.error("%s: lỗi SQLite: %s", action, exc)
+        return {}, "Lỗi cơ sở dữ liệu trên máy chủ."
+    return {}, "Action bài thi không được hỗ trợ."
+
+
+def handle_collaboration_action(
+    action: str,
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    session = _require_session(payload)
+    if session is None:
+        return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+    try:
+        if action == "EXPERT_SEARCH":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới được tìm chuyên gia."
+            specialization = str(payload.get("specialization") or "").strip()
+            availability = payload.get("availability")
+            sql = """
+                SELECT ep.*,u.full_name,u.email
+                FROM expert_profiles ep
+                JOIN users u ON u.id=ep.user_id
+                WHERE COALESCE(u.is_deleted,0)=0 AND u.is_active=1
+            """
+            params: list[Any] = []
+            if specialization:
+                sql += " AND (ep.specialization LIKE ? OR ep.title LIKE ?)"
+                pattern = f"%{specialization}%"
+                params.extend((pattern, pattern))
+            if isinstance(availability, str) and availability:
+                sql += " AND ep.availability=?"
+                params.append(availability)
+            sql += " ORDER BY ep.is_verified DESC, ep.updated_at DESC"
+            rows = connection.execute(sql, tuple(params)).fetchall()
+            return {"experts": _rows_to_list(rows)}, None
+        if action in ("CONTRACT_LIST", "CONTRACT_INVITE", "CONTRACT_ACCEPT", "CONTRACT_REJECT",
+                      "CONTRACT_CANCEL", "CONTRACT_COMPLETE", "CONTRACT_TERMINATE"):
+            if action == "CONTRACT_LIST":
+                if session.role not in ("company", "expert"):
+                    return {}, "Vai trò này không có hợp đồng."
+                if session.role == "company":
+                    rows = connection.execute(
+                        "SELECT * FROM company_expert_contracts WHERE company_id=? ORDER BY id DESC",
+                        (session.user_id,),
+                    ).fetchall()
+                else:
+                    rows = connection.execute(
+                        "SELECT * FROM company_expert_contracts WHERE expert_id=? ORDER BY id DESC",
+                        (session.user_id,),
+                    ).fetchall()
+                return {"contracts": _rows_to_list(rows)}, None
+            if action == "CONTRACT_INVITE" and session.role == "company":
+                expert_id = payload.get("expert_profile_id")
+                if not isinstance(expert_id, int) or isinstance(expert_id, bool):
+                    return {}, "expert_profile_id không hợp lệ."
+                profile = connection.execute(
+                    "SELECT user_id FROM expert_profiles WHERE id=?",
+                    (expert_id,),
+                ).fetchone()
+                if profile is None:
+                    return {}, "Không tìm thấy chuyên gia."
+                expert_user_id = int(profile["user_id"])
+                cursor = connection.execute(
+                    """
+                    INSERT INTO company_expert_contracts(company_id,expert_id,status,notes)
+                    VALUES(?,?, 'pending',?)
+                    """,
+                    (session.user_id, expert_user_id, str(payload.get("notes") or "").strip()),
+                )
+                connection.commit()
+                return {"contract_id": int(cursor.lastrowid), "message": "Đã gửi lời mời hợp tác."}, None
+            if action in ("CONTRACT_ACCEPT", "CONTRACT_REJECT") and session.role == "expert":
+                contract_id = payload.get("contract_id")
+                status = "active" if action == "CONTRACT_ACCEPT" else "rejected"
+                if not isinstance(contract_id, int) or isinstance(contract_id, bool):
+                    return {}, "contract_id không hợp lệ."
+                cursor = connection.execute(
+                    "UPDATE company_expert_contracts SET status=? WHERE id=? AND expert_id=?",
+                    (status, contract_id, session.user_id),
+                )
+                if cursor.rowcount == 0:
+                    return {}, "Không tìm thấy hợp đồng thuộc chuyên gia."
+                connection.commit()
+                return {"message": "Đã cập nhật hợp đồng."}, None
+            if action in ("CONTRACT_CANCEL","CONTRACT_COMPLETE","CONTRACT_TERMINATE") and session.role == "company":
+                contract_id = payload.get("contract_id")
+                if not isinstance(contract_id,int) or isinstance(contract_id,bool):
+                    return {}, "contract_id không hợp lệ."
+                status = {
+                    "CONTRACT_CANCEL":"cancelled",
+                    "CONTRACT_COMPLETE":"completed",
+                    "CONTRACT_TERMINATE":"terminated",
+                }[action]
+                cursor = connection.execute(
+                    "UPDATE company_expert_contracts SET status=? WHERE id=? AND company_id=?",
+                    (status,contract_id,session.user_id),
+                )
+                if cursor.rowcount == 0:
+                    return {}, "Không tìm thấy hợp đồng thuộc doanh nghiệp."
+                connection.commit()
+                return {"message":"Đã cập nhật hợp đồng."},None
+        if action.startswith("TASK_"):
+            if session.role not in ("company", "expert"):
+                return {}, "Vai trò này không được phép quản lý nhiệm vụ."
+            if action == "TASK_LIST":
+                if session.role == "company":
+                    rows = connection.execute(
+                        "SELECT * FROM tasks WHERE company_id=? ORDER BY id DESC",
+                        (session.user_id,),
+                    ).fetchall()
+                else:
+                    rows = connection.execute(
+                        "SELECT * FROM tasks WHERE expert_id=? ORDER BY id DESC",
+                        (session.user_id,),
+                    ).fetchall()
+                return {"tasks": _rows_to_list(rows)}, None
+            if action == "TASK_CREATE" and session.role == "company":
+                contract_id = payload.get("contract_id")
+                title = str(payload.get("title") or "").strip()
+                if not isinstance(contract_id, int) or isinstance(contract_id, bool) or not title:
+                    return {}, "contract_id hoặc tiêu đề nhiệm vụ không hợp lệ."
+                contract = connection.execute(
+                    "SELECT expert_id FROM company_expert_contracts WHERE id=? AND company_id=?",
+                    (contract_id, session.user_id),
+                ).fetchone()
+                if contract is None:
+                    return {}, "Không tìm thấy hợp đồng thuộc doanh nghiệp."
+                cursor = connection.execute(
+                    """
+                    INSERT INTO tasks(company_id,expert_id,contract_id,title,task_type,description,priority,due_at,status)
+                    VALUES(?,?,?,?,?,?,?,?, 'pending')
+                    """,
+                    (
+                        session.user_id,
+                        contract["expert_id"],
+                        contract_id,
+                        title,
+                        str(payload.get("task_type") or "general"),
+                        str(payload.get("description") or "").strip(),
+                        str(payload.get("priority") or "normal"),
+                        str(payload.get("due_at") or "").strip(),
+                    ),
+                )
+                connection.commit()
+                return {"task_id": int(cursor.lastrowid), "message": "Đã tạo nhiệm vụ."}, None
+            if action in ("TASK_START", "TASK_COMPLETE", "TASK_CANCEL"):
+                task_id = payload.get("task_id")
+                if not isinstance(task_id, int) or isinstance(task_id, bool):
+                    return {}, "task_id không hợp lệ."
+                status = {
+                    "TASK_START": "in_progress",
+                    "TASK_COMPLETE": "completed",
+                    "TASK_CANCEL": "cancelled",
+                }[action]
+                if session.role == "company":
+                    cursor = connection.execute(
+                        "UPDATE tasks SET status=? WHERE id=? AND company_id=?",
+                        (status, task_id, session.user_id),
+                    )
+                else:
+                    cursor = connection.execute(
+                        "UPDATE tasks SET status=? WHERE id=? AND expert_id=?",
+                        (status, task_id, session.user_id),
+                    )
+                if cursor.rowcount == 0:
+                    return {}, "Không tìm thấy nhiệm vụ thuộc phiên của bạn."
+                connection.commit()
+                return {"message": "Đã cập nhật nhiệm vụ."}, None
+    except sqlite3.Error as exc:
+        logger.error("%s: lỗi SQLite: %s", action, exc)
+        return {}, "Lỗi cơ sở dữ liệu trên máy chủ."
+    return {}, "Action hợp tác/nhiệm vụ không được hỗ trợ."
+
+
+def handle_marketplace_action(
+    action: str,
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    session = _require_session(payload)
+    if session is None:
+        return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+    try:
+        if action == "MARKETPLACE_BROWSE_JOBS":
+            if session.role != "candidate":
+                return {}, "Chức năng này chỉ dành cho ứng viên."
+            search = str(payload.get("search") or "").strip()
+            location = str(payload.get("location") or "").strip()
+            clauses = ["jp.status='published'", "COALESCE(jp.is_active,1)=1"]
+            params: list[Any] = []
+            if search:
+                clauses.append("(jp.title LIKE ? OR jp.description LIKE ? OR jp.requirements LIKE ?)")
+                pattern = f"%{search}%"
+                params.extend((pattern, pattern, pattern))
+            if location:
+                clauses.append("jp.location LIKE ?")
+                params.append(f"%{location}%")
+            rows = connection.execute(
+                """
+                SELECT jp.id,jp.title,jp.location,jp.description,jp.requirements,jp.status,
+                       jp.created_at,jp.company_id,
+                       COALESCE(cp.company_name,u.full_name) AS company_name,
+                       EXISTS(SELECT 1 FROM saved_job_postings sj
+                              WHERE sj.candidate_id=? AND sj.job_posting_id=jp.id) AS is_saved,
+                       EXISTS(SELECT 1 FROM job_applications ja
+                              WHERE ja.candidate_id=? AND ja.job_posting_id=jp.id) AS has_applied
+                FROM job_postings jp
+                JOIN users u ON u.id=jp.company_id
+                LEFT JOIN company_profiles cp ON cp.user_id=jp.company_id
+                WHERE """ + " AND ".join(clauses) + " ORDER BY jp.id DESC",
+                (session.user_id, session.user_id, *params),
+            ).fetchall()
+            return {"jobs": _rows_to_list(rows)}, None
+        if action == "MARKETPLACE_SAVE_JOB":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới được lưu việc làm."
+            job_id = payload.get("job_id")
+            if not isinstance(job_id, int) or isinstance(job_id, bool) or job_id <= 0:
+                return {}, "job_id không hợp lệ."
+            connection.execute(
+                "INSERT OR IGNORE INTO saved_job_postings(candidate_id,job_posting_id) VALUES(?,?)",
+                (session.user_id, job_id),
+            )
+            connection.commit()
+            return {"message": "Đã lưu việc làm."}, None
+        if action == "MARKETPLACE_UNSAVE_JOB":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới được bỏ lưu việc làm."
+            job_id = payload.get("job_id")
+            if not isinstance(job_id, int) or isinstance(job_id, bool) or job_id <= 0:
+                return {}, "job_id không hợp lệ."
+            connection.execute(
+                "DELETE FROM saved_job_postings WHERE candidate_id=? AND job_posting_id=?",
+                (session.user_id, job_id),
+            )
+            connection.commit()
+            return {"message": "Đã bỏ lưu việc làm."}, None
+        if action == "MARKETPLACE_SAVED_JOBS":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới được xem việc làm đã lưu."
+            rows = connection.execute(
+                """
+                SELECT jp.*,COALESCE(cp.company_name,u.full_name) AS company_name
+                FROM saved_job_postings sj
+                JOIN job_postings jp ON jp.id=sj.job_posting_id
+                JOIN users u ON u.id=jp.company_id
+                LEFT JOIN company_profiles cp ON cp.user_id=jp.company_id
+                WHERE sj.candidate_id=? ORDER BY sj.saved_at DESC
+                """,
+                (session.user_id,),
+            ).fetchall()
+            return {"jobs": _rows_to_list(rows)}, None
+        if action == "MARKETPLACE_MY_APPLICATIONS":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới được xem đơn của mình."
+            rows = connection.execute(
+                """
+                SELECT ja.*,jp.title AS job_title,jp.location,
+                       COALESCE(cp.company_name,u.full_name) AS company_name
+                FROM job_applications ja
+                JOIN job_postings jp ON jp.id=ja.job_posting_id
+                JOIN users u ON u.id=jp.company_id
+                LEFT JOIN company_profiles cp ON cp.user_id=jp.company_id
+                WHERE ja.candidate_id=? ORDER BY ja.applied_at DESC
+                """,
+                (session.user_id,),
+            ).fetchall()
+            return {"applications": _rows_to_list(rows)}, None
+        if action == "MARKETPLACE_APPLY":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới được ứng tuyển."
+            job_id = payload.get("job_id")
+            cover_letter = str(payload.get("cover_letter") or "").strip()
+            if not isinstance(job_id, int) or isinstance(job_id, bool) or job_id <= 0:
+                return {}, "job_id không hợp lệ."
+            if len(cover_letter) > 4000:
+                return {}, "Cover letter không được vượt quá 4000 ký tự."
+            connection.execute(
+                "INSERT INTO job_applications(job_posting_id,candidate_id,cover_letter) VALUES(?,?,?)",
+                (job_id, session.user_id, cover_letter),
+            )
+            connection.commit()
+            return {"message": "Đã nộp đơn ứng tuyển."}, None
+        if action == "MARKETPLACE_WITHDRAW":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới được rút đơn."
+            application_id = payload.get("application_id")
+            if not isinstance(application_id, int) or isinstance(application_id, bool):
+                return {}, "application_id không hợp lệ."
+            cursor = connection.execute(
+                """
+                UPDATE job_applications SET status='withdrawn',updated_at=datetime('now','localtime')
+                WHERE id=? AND candidate_id=? AND status NOT IN ('withdrawn','rejected','offered')
+                """,
+                (application_id, session.user_id),
+            )
+            if cursor.rowcount == 0:
+                return {}, "Không thể rút đơn này."
+            connection.commit()
+            return {"message": "Đã rút đơn ứng tuyển."}, None
+        if action == "MARKETPLACE_APPLICANTS":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới xem được hồ sơ ứng tuyển."
+            job_id = payload.get("job_id")
+            sql = """
+                SELECT ja.*,jp.title AS job_title,u.full_name AS candidate_name,u.email AS candidate_email
+                FROM job_applications ja
+                JOIN job_postings jp ON jp.id=ja.job_posting_id
+                JOIN users u ON u.id=ja.candidate_id
+                WHERE jp.company_id=?
+            """
+            params: list[Any] = [session.user_id]
+            if isinstance(job_id, int) and not isinstance(job_id, bool):
+                sql += " AND jp.id=?"
+                params.append(job_id)
+            sql += " ORDER BY ja.applied_at DESC"
+            rows = connection.execute(sql, tuple(params)).fetchall()
+            return {"applications": _rows_to_list(rows)}, None
+        if action == "MARKETPLACE_UPDATE_APPLICATION_STATUS":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới cập nhật trạng thái đơn."
+            application_id = payload.get("application_id")
+            status = payload.get("status")
+            valid = {"submitted","reviewing","shortlisted","assessment","interview","rejected","offered"}
+            if not isinstance(application_id, int) or isinstance(application_id, bool):
+                return {}, "application_id không hợp lệ."
+            if status not in valid:
+                return {}, "Trạng thái đơn không hợp lệ."
+            cursor = connection.execute(
+                """
+                UPDATE job_applications SET status=?,updated_at=datetime('now','localtime')
+                WHERE id=? AND EXISTS (
+                    SELECT 1 FROM job_postings jp
+                    WHERE jp.id=job_applications.job_posting_id AND jp.company_id=?
+                )
+                """,
+                (status, application_id, session.user_id),
+            )
+            if cursor.rowcount == 0:
+                return {}, "Không tìm thấy đơn thuộc doanh nghiệp."
+            connection.commit()
+            return {"message": "Đã cập nhật trạng thái đơn."}, None
+        if action == "MARKETPLACE_RESPOND_OFFER":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới phản hồi đề nghị."
+            application_id = payload.get("application_id")
+            accepted = payload.get("accepted")
+            if not isinstance(application_id, int) or isinstance(application_id, bool):
+                return {}, "application_id không hợp lệ."
+            if not isinstance(accepted, bool):
+                return {}, "accepted phải là boolean."
+            status = "offered" if accepted else "rejected"
+            cursor = connection.execute(
+                "UPDATE job_applications SET status=?,updated_at=datetime('now','localtime') WHERE id=? AND candidate_id=? AND status='offered'",
+                (status, application_id, session.user_id),
+            )
+            if cursor.rowcount == 0:
+                return {}, "Không tìm thấy đề nghị đang chờ phản hồi."
+            connection.commit()
+            return {"message": "Đã phản hồi đề nghị."}, None
+        if action == "MARKETPLACE_SCHEDULE_APPLICATION_INTERVIEW":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới đặt lịch phỏng vấn."
+            application_id = payload.get("application_id")
+            title = str(payload.get("title") or "").strip()
+            scheduled_at = str(payload.get("scheduled_at") or "").strip()
+            if not isinstance(application_id, int) or isinstance(application_id, bool) or not title or not scheduled_at:
+                return {}, "Thông tin lịch phỏng vấn không hợp lệ."
+            application = connection.execute(
+                """
+                SELECT ja.candidate_id,jp.company_id
+                FROM job_applications ja JOIN job_postings jp ON jp.id=ja.job_posting_id
+                WHERE ja.id=? AND jp.company_id=?
+                """,
+                (application_id, session.user_id),
+            ).fetchone()
+            if application is None:
+                return {}, "Không tìm thấy đơn thuộc doanh nghiệp."
+            cursor = connection.execute(
+                """
+                INSERT INTO interviews(candidate_id,company_id,title,description,status,scheduled_at,duration_min,meeting_url)
+                VALUES(?,?,?,?, 'scheduled',?,?,?)
+                """,
+                (
+                    application["candidate_id"],
+                    session.user_id,
+                    title,
+                    str(payload.get("description") or "").strip(),
+                    scheduled_at,
+                    int(payload.get("duration_min") or 60),
+                    str(payload.get("meeting_url") or "").strip(),
+                ),
+            )
+            connection.execute(
+                "UPDATE job_applications SET status='interview',updated_at=datetime('now','localtime') WHERE id=?",
+                (application_id,),
+            )
+            connection.commit()
+            return {"interview_id": int(cursor.lastrowid), "message": "Đã đặt lịch phỏng vấn."}, None
+        if action == "MARKETPLACE_DECIDE_AFTER_INTERVIEW":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới quyết định tuyển dụng."
+            application_id = payload.get("application_id")
+            decision = str(payload.get("decision") or "").strip()
+            if not isinstance(application_id, int) or isinstance(application_id, bool):
+                return {}, "application_id không hợp lệ."
+            if decision not in ("offer","reject","hold"):
+                return {}, "Quyết định không hợp lệ."
+            status = {"offer":"offered","reject":"rejected","hold":"reviewing"}[decision]
+            cursor = connection.execute(
+                """
+                UPDATE job_applications SET status=?,updated_at=datetime('now','localtime')
+                WHERE id=? AND EXISTS (
+                    SELECT 1 FROM job_postings jp
+                    WHERE jp.id=job_applications.job_posting_id AND jp.company_id=?
+                )
+                """,
+                (status, application_id, session.user_id),
+            )
+            if cursor.rowcount == 0:
+                return {}, "Không tìm thấy đơn thuộc doanh nghiệp."
+            connection.commit()
+            return {"message": "Đã ghi nhận quyết định tuyển dụng."}, None
+        if action in ("DIRECT_INVITE_SEND","DIRECT_INVITE_SENT","DIRECT_INVITE_RECEIVED","DIRECT_INVITE_RESPOND","DIRECT_INVITE_CANCEL"):
+            if action in ("DIRECT_INVITE_SEND","DIRECT_INVITE_SENT","DIRECT_INVITE_CANCEL") and session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới gửi hoặc hủy lời mời trực tiếp."
+            if action in ("DIRECT_INVITE_RECEIVED","DIRECT_INVITE_RESPOND") and session.role != "candidate":
+                return {}, "Chỉ ứng viên mới nhận hoặc phản hồi lời mời trực tiếp."
+            if action == "DIRECT_INVITE_SEND":
+                job_id = payload.get("job_id")
+                candidate_id = payload.get("candidate_id")
+                if not isinstance(job_id,int) or not isinstance(candidate_id,int):
+                    return {}, "job_id hoặc candidate_id không hợp lệ."
+                owned = connection.execute(
+                    "SELECT id FROM job_postings WHERE id=? AND company_id=?",
+                    (job_id,session.user_id),
+                ).fetchone()
+                if owned is None:
+                    return {}, "Không tìm thấy tin thuộc doanh nghiệp."
+                cursor = connection.execute(
+                    "INSERT INTO direct_recruitment_invitations(company_id,job_posting_id,candidate_id,message,status) VALUES(?,?,?,?, 'pending')",
+                    (session.user_id,job_id,candidate_id,str(payload.get("message") or "").strip()),
+                )
+                connection.commit()
+                return {"invitation_id":int(cursor.lastrowid),"message":"Đã gửi lời mời tuyển dụng."},None
+            if action == "DIRECT_INVITE_SENT":
+                rows = connection.execute(
+                    """SELECT di.*,jp.title AS job_title,u.full_name AS candidate_name
+                       FROM direct_recruitment_invitations di
+                       JOIN job_postings jp ON jp.id=di.job_posting_id
+                       JOIN users u ON u.id=di.candidate_id
+                       WHERE di.company_id=? ORDER BY di.sent_at DESC""",
+                    (session.user_id,),
+                ).fetchall()
+                return {"invitations":_rows_to_list(rows)},None
+            if action == "DIRECT_INVITE_RECEIVED":
+                rows = connection.execute(
+                    """SELECT di.*,jp.title AS job_title,u.full_name AS company_name
+                       FROM direct_recruitment_invitations di
+                       JOIN job_postings jp ON jp.id=di.job_posting_id
+                       JOIN users u ON u.id=di.company_id
+                       WHERE di.candidate_id=? ORDER BY di.sent_at DESC""",
+                    (session.user_id,),
+                ).fetchall()
+                return {"invitations":_rows_to_list(rows)},None
+            invitation_id = payload.get("invitation_id")
+            accepted = payload.get("accepted")
+            if not isinstance(invitation_id,int) or isinstance(invitation_id,bool):
+                return {}, "invitation_id không hợp lệ."
+            if action == "DIRECT_INVITE_CANCEL":
+                cursor = connection.execute(
+                    "UPDATE direct_recruitment_invitations SET status='cancelled',responded_at=datetime('now','localtime') WHERE id=? AND company_id=? AND status='pending'",
+                    (invitation_id,session.user_id),
+                )
+            else:
+                if not isinstance(accepted,bool):
+                    return {}, "accepted phải là boolean."
+                status = "accepted" if accepted else "declined"
+                cursor = connection.execute(
+                    "UPDATE direct_recruitment_invitations SET status=?,responded_at=datetime('now','localtime') WHERE id=? AND candidate_id=? AND status='pending'",
+                    (status,invitation_id,session.user_id),
+                )
+            if cursor.rowcount == 0:
+                return {}, "Không tìm thấy lời mời hợp lệ."
+            connection.commit()
+            return {"message":"Đã cập nhật lời mời."},None
+    except sqlite3.Error as exc:
+        logger.error("%s: lỗi SQLite: %s", action, exc)
+        return {}, "Lỗi cơ sở dữ liệu trên máy chủ."
+    return {}, "Action marketplace không được hỗ trợ."
+
+
+def handle_recruitment_action(
+    action: str,
+    payload: dict[str, Any],
+    *,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    session = _require_session(payload)
+    if session is None:
+        return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+    if session.role != "company" and action not in ("MARKETPLACE_BROWSE_JOBS", "MARKETPLACE_MY_APPLICATIONS"):
+        return {}, "Bạn không có quyền thực hiện thao tác này."
+    try:
+        if action == "SKILL_LIST":
+            if session.role not in ("company", "expert", "candidate", "admin"):
+                return {}, "Vai trò này không được xem danh mục kỹ năng."
+            rows = connection.execute(
+                "SELECT id,name FROM skills WHERE is_active=1 ORDER BY name"
+            ).fetchall()
+            return {"skills": _rows_to_list(rows)}, None
+        if action == "POSITION_LIST":
+            rows = connection.execute(
+                "SELECT * FROM job_postings WHERE company_id=? ORDER BY id DESC",
+                (session.user_id,),
+            ).fetchall()
+            return {"positions": _rows_to_list(rows)}, None
+        if action in ("POSITION_CREATE", "POSITION_UPDATE"):
+            title = str(payload.get("title") or "").strip()
+            if not title:
+                return {}, "Tiêu đề vị trí không được để trống."
+            status = str(payload.get("status") or "draft")
+            if status not in ("draft", "published", "closed"):
+                return {}, "Trạng thái vị trí không hợp lệ."
+            values = (
+                title,
+                str(payload.get("description") or "").strip(),
+                str(payload.get("requirements") or "").strip(),
+                str(payload.get("location") or "").strip(),
+                status,
+            )
+            if action == "POSITION_CREATE":
+                cursor = connection.execute(
+                    """
+                    INSERT INTO job_postings(company_id,title,description,requirements,location,status)
+                    VALUES(?,?,?,?,?,?)
+                    """,
+                    (session.user_id, *values),
+                )
+                position_id = int(cursor.lastrowid)
+            else:
+                position_id = payload.get("position_id")
+                if not isinstance(position_id, int) or isinstance(position_id, bool):
+                    return {}, "position_id không hợp lệ."
+                cursor = connection.execute(
+                    """
+                    UPDATE job_postings SET title=?,description=?,requirements=?,location=?,status=?,
+                        updated_at=datetime('now','localtime')
+                    WHERE id=? AND company_id=?
+                    """,
+                    (*values, position_id, session.user_id),
+                )
+                if cursor.rowcount == 0:
+                    return {}, "Không tìm thấy vị trí thuộc doanh nghiệp này."
+            connection.commit()
+            return {"position_id": position_id, "message": "Đã lưu vị trí tuyển dụng."}, None
+        if action == "MARKETPLACE_BROWSE_JOBS":
+            search = str(payload.get("search") or "").strip()
+            location = str(payload.get("location") or "").strip()
+            clauses = ["jp.status='published'"]
+            params: list[Any] = []
+            if search:
+                clauses.append("(jp.title LIKE ? OR jp.description LIKE ? OR jp.requirements LIKE ?)")
+                pattern = f"%{search}%"
+                params.extend((pattern, pattern, pattern))
+            if location:
+                clauses.append("jp.location LIKE ?")
+                params.append(f"%{location}%")
+            rows = connection.execute(
+                """
+                SELECT jp.*, u.full_name AS company_name
+                FROM job_postings jp
+                LEFT JOIN users u ON u.id=jp.company_id
+                WHERE """ + " AND ".join(clauses) + " ORDER BY jp.id DESC",
+                tuple(params),
+            ).fetchall()
+            return {"jobs": _rows_to_list(rows)}, None
+    except sqlite3.Error as exc:
+        logger.error("%s: lỗi SQLite: %s", action, exc)
+        return {}, "Lỗi cơ sở dữ liệu trên máy chủ."
+    return {}, "Action tuyển dụng không được hỗ trợ."
 
 
 def handle_logout(
@@ -1298,7 +2964,7 @@ def handle_leave_call(
 
 # ═══════════════════════════════════════════════════════════════════════════
 
-def dispatch(
+def _dispatch_unlocked(
     action: str,
     payload: dict[str, Any],
     *,
@@ -1316,6 +2982,36 @@ def dispatch(
     # Phase 1
     if action_upper == "PING":
         return handle_ping(payload)
+    if action_upper == "REGISTER":
+        return handle_register(payload, connection=connection)
+    if action_upper.startswith("SETUP_"):
+        return handle_setup_action(action_upper, payload, connection=connection)
+    if action_upper in ("PROFILE_GET", "PROFILE_SAVE"):
+        return (
+            handle_profile_get(payload, connection=connection)
+            if action_upper == "PROFILE_GET"
+            else handle_profile_save(payload, connection=connection)
+        )
+    if action_upper.startswith("ADMIN_"):
+        return handle_admin_action(action_upper, payload, connection=connection)
+    if action_upper in ("SKILL_LIST",) or action_upper.startswith("POSITION_") or action_upper.startswith("MARKETPLACE_BROWSE"):
+        return handle_recruitment_action(action_upper, payload, connection=connection)
+    if action_upper.startswith("MARKETPLACE_"):
+        return handle_marketplace_action(action_upper, payload, connection=connection)
+    if action_upper.startswith("EXAM_"):
+        return handle_exam_action(action_upper, payload, connection=connection)
+    if (
+        action_upper.startswith("EXPERT_")
+        or action_upper.startswith("CONTRACT_")
+        or action_upper.startswith("TASK_")
+    ):
+        return handle_collaboration_action(action_upper, payload, connection=connection)
+    if action_upper.startswith("CERTIFICATE_"):
+        return handle_certificate_action(action_upper, payload, connection=connection)
+    if action_upper.startswith("MANUAL_"):
+        return handle_manual_action(action_upper, payload, connection=connection)
+    if action_upper.startswith("MONITOR_"):
+        return handle_monitor_action(action_upper, payload, connection=connection)
 
     if action_upper == "SERVER_INFO":
         return handle_server_info(payload, bind_host=bind_host, bind_port=bind_port)
@@ -1370,4 +3066,23 @@ def dispatch(
 
     logger.warning("Action không xác định: %r", action)
     return {}, f"Action không xác định: {action!r}"
+
+
+def dispatch(
+    action: str,
+    payload: dict[str, Any],
+    *,
+    bind_host: str,
+    bind_port: int,
+    connection: sqlite3.Connection,
+) -> tuple[dict[str, Any], str | None]:
+    """Serialize server-side dispatch/SQLite operations for one shared connection."""
+    with _dispatch_lock:
+        return _dispatch_unlocked(
+            action,
+            payload,
+            bind_host=bind_host,
+            bind_port=bind_port,
+            connection=connection,
+        )
 

@@ -15,26 +15,26 @@ APP_AUTHOR = "SkillProof Team"
 WINDOW_MIN_WIDTH = 1024
 WINDOW_MIN_HEIGHT = 680
 WINDOW_DEFAULT_WIDTH = 1280
-WINDOW_DEFAULT_HEIGHT = 800
+WINDOW_DEFAULT_HEIGHT = 720
 
 WELCOME_WIDTH = 960
 WELCOME_HEIGHT = 620
 
 # ── Màu sắc chủ đạo (Navy & White) ───────────────────────────────────────────
-COLOR_NAVY_DARK   = "#0A1628"   # navy đậm nhất – header/sidebar
-COLOR_NAVY        = "#0D2137"   # navy chính
-COLOR_NAVY_MID    = "#1A3A5C"   # navy trung
-COLOR_NAVY_LIGHT  = "#1E4D7B"   # navy nhạt – accent
-COLOR_ACCENT      = "#2E86DE"   # xanh cobalt – button/highlight
-COLOR_ACCENT_HOVER = "#1A73C8"  # hover state
+COLOR_NAVY_DARK   = "#102A43"
+COLOR_NAVY        = "#102A43"
+COLOR_NAVY_MID    = "#1A3A5C"
+COLOR_NAVY_LIGHT  = "#2563EB"
+COLOR_ACCENT      = "#2563EB"
+COLOR_ACCENT_HOVER = "#1D4ED8"
 COLOR_WHITE       = "#FFFFFF"
-COLOR_OFF_WHITE   = "#F4F7FB"   # nền sáng
-COLOR_LIGHT_GRAY  = "#E8EDF4"   # border/divider
-COLOR_TEXT_DARK   = "#0A1628"   # text trên nền trắng
-COLOR_TEXT_MUTED  = "#6B7F99"   # text phụ
-COLOR_SUCCESS     = "#27AE60"
-COLOR_WARNING     = "#F39C12"
-COLOR_ERROR       = "#E74C3C"
+COLOR_OFF_WHITE   = "#F1F5F9"
+COLOR_LIGHT_GRAY  = "#E2E8F0"
+COLOR_TEXT_DARK   = "#0F172A"
+COLOR_TEXT_MUTED  = "#64748B"
+COLOR_SUCCESS     = "#16A34A"
+COLOR_WARNING     = "#D97706"
+COLOR_ERROR       = "#DC2626"
 
 # ── Phông chữ ────────────────────────────────────────────────────────────────
 FONT_FAMILY = "Segoe UI"

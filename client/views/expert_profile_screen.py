@@ -44,11 +44,15 @@ class ExpertProfileScreen(QWidget):
         screen.on_back = lambda: ...
     """
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        controller=None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         self._on_back_cb = None
-        self._controller = ExpertProfileController()
+        self._controller = controller or ExpertProfileController()
         self._profile: ExpertProfileModel | None = None
         self._is_editing = False
         self._setup_ui()
@@ -355,10 +359,17 @@ class ExpertProfileScreen(QWidget):
 
     def _load_profile(self) -> None:
         # Điền thông tin tài khoản từ session
-        session = SessionManager.instance()
-        if session.is_logged_in and session.current_user:
-            self._acc_name_lbl.setText(session.current_user.display_name)
-            self._acc_email_lbl.setText(session.current_user.email)
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        if tcp.is_connected:
+            user = tcp.get_user()
+            self._acc_name_lbl.setText(str(user.get("full_name") or ""))
+            self._acc_email_lbl.setText(str(user.get("email") or ""))
+        else:
+            session = SessionManager.instance()
+            if session.is_logged_in and session.current_user:
+                self._acc_name_lbl.setText(session.current_user.display_name)
+                self._acc_email_lbl.setText(session.current_user.email)
 
         result = self._controller.get_profile()
         if result.status == ExpertProfileResult.NOT_FOUND:

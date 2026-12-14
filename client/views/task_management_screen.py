@@ -44,12 +44,17 @@ TASK_STATUS_COLORS = {
 class TaskManagementScreen(QWidget):
     """Màn hình quản lý task. Callbacks: on_back."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        controller=None,
+        contract_controller=None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         self._on_back_cb = None
-        self._controller = TaskController()
-        self._contract_controller = ContractController()
+        self._controller = controller or TaskController()
+        self._contract_controller = contract_controller or ContractController()
         self._setup_ui()
         self._load_tasks()
         QTimer.singleShot(80, self._animate_in)
@@ -114,8 +119,13 @@ class TaskManagementScreen(QWidget):
         self._banner.setStyleSheet(f"background:transparent;color:{COLOR_ERROR};font-size:12px;min-height:20px;")
         self._banner.hide(); self._cl.addWidget(self._banner)
         # Create task (Company only)
-        user = SessionManager.instance().current_user
-        if user and user.role == "company":
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role is None:
+            user = SessionManager.instance().current_user
+            role = user.role if user else None
+        if role == "company":
             self._create_panel = self._make_create_panel()
             self._cl.addWidget(self._create_panel)
         # Filter
@@ -243,9 +253,16 @@ class TaskManagementScreen(QWidget):
 
     def _get_task_buttons(self, t: TaskModel) -> list[QPushButton]:
         user = SessionManager.instance().current_user
-        if not user: return []
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role is None:
+            user = SessionManager.instance().current_user
+            role = user.role if user else None
+        if not role:
+            return []
         btns = []
-        if user.role == "expert":
+        if role == "expert":
             if t.status == "pending":
                 b = QPushButton("Nhận nhiệm vụ"); b.setFixedHeight(32)
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -262,7 +279,7 @@ class TaskManagementScreen(QWidget):
                 b2.setStyleSheet(secondary_button_style(font_size=12, padding="5px 12px"))
                 b2.clicked.connect(lambda _, tid=t.id: self._do_task_action("cancel", tid))
                 btns.extend([b1, b2])
-        elif user.role == "company":
+        elif role == "company":
             if t.status in ("pending", "in_progress"):
                 b = QPushButton("Hủy task"); b.setFixedHeight(32)
                 b.setCursor(Qt.CursorShape.PointingHandCursor)

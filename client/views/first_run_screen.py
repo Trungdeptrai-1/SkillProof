@@ -297,10 +297,6 @@ class _GradientWidget(QWidget):
     def paintEvent(self, event):  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        g = QLinearGradient(0, 0, 0, self.height())
-        g.setColorAt(0.0, QColor(COLOR_NAVY_DARK))
-        g.setColorAt(0.5, QColor(COLOR_NAVY))
-        g.setColorAt(1.0, QColor(COLOR_NAVY_MID))
         path = QPainterPath()
         path.addRect(0, 0, self.width(), self.height())
-        p.fillPath(path, QBrush(g))
+        p.fillPath(path, QBrush(QColor(COLOR_NAVY_DARK)))

@@ -34,13 +34,18 @@ class ExpertSearchScreen(QWidget):
     Callbacks: on_back, on_view_contracts
     """
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        controller=None,
+        contract_controller=None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         self._on_back_cb = None
         self._on_view_contracts_cb = None
-        self._controller = ExpertSearchController()
-        self._contract_controller = ContractController()
+        self._controller = controller or ExpertSearchController()
+        self._contract_controller = contract_controller or ContractController()
         self._setup_ui()
         QTimer.singleShot(80, self._animate_in)
 

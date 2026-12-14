@@ -39,29 +39,12 @@ def _insert_and_login(fresh_db, role, email):
     return result.user
 
 
-def test_first_run_setup_creates_admin_and_routes_to_welcome(fresh_db, qt_app):
-    from app.database.schema import is_first_run
+def test_first_run_setup_is_not_client_database_routing(fresh_db, qt_app):
     from app.ui.main_window import MainWindow
 
-    assert is_first_run()
     window = MainWindow()
-    assert window._stack.currentWidget() is window._first_run
-
-    screen = window._first_run
-    screen._name_input.setText("First Run Admin")
-    screen._email_input.setText("first-run@example.com")
-    screen._pw1_input.setText("StrongPassword1")
-    screen._pw2_input.setText("StrongPassword1")
-    screen._on_submit()
-
-    row = db.fetchone(
-        "SELECT role FROM users WHERE email=?", ("first-run@example.com",)
-    )
-    assert row["role"] == "admin"
-    assert not is_first_run()
-
-    screen._complete()
     assert window._stack.currentWidget() is window._welcome
+    assert window._first_run is None
     window.deleteLater()
 
 
@@ -72,12 +55,89 @@ def test_registration_login_logout_and_screen_navigation(
     import client.views.login_screen as login_module
     import client.views.register_screen as register_module
     from app.ui.main_window import MainWindow
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    from app.services.auth_service import AuthService, SessionManager
+    from app.utils.helpers import hash_password
+
+    def register_async(
+        self,
+        host,
+        port,
+        full_name,
+        email,
+        password,
+        confirm_password,
+        on_success=None,
+        on_error=None,
+    ):
+        if password != confirm_password:
+            if on_error:
+                on_error("Mật khẩu xác nhận không khớp.")
+            return
+        fresh_db.execute(
+            "INSERT INTO users(username,email,password,full_name,role,is_active)"
+            " VALUES(?,?,?,?,?,1)",
+            (
+                email.split("@", 1)[0],
+                email,
+                hash_password(password),
+                full_name,
+                "candidate",
+            ),
+        )
+        fresh_db.get_connection().commit()
+        row = fresh_db.fetchone(
+            "SELECT id,username,email,full_name,role FROM users WHERE email=?",
+            (email,),
+        )
+        if on_success:
+            on_success({
+                "message": "Đăng ký thành công.",
+                "user": dict(row),
+            })
+
+    monkeypatch.setattr(
+        DesktopTcpSession,
+        "connect_async_register",
+        register_async,
+    )
+
+    def connect_async_login(
+        self,
+        email,
+        password,
+        host=None,
+        port=None,
+        on_success=None,
+        on_error=None,
+    ):
+        result = AuthService().login(email, password)
+        if not result.success:
+            if on_error:
+                on_error(result.message)
+            return
+        self._client = None
+        self._token = ""
+        self._user = {
+            "user_id": result.user.id,
+            "id": result.user.id,
+            "email": result.user.email,
+            "full_name": result.user.full_name,
+            "role": result.user.role,
+        }
+        if on_success:
+            on_success()
+
+    monkeypatch.setattr(
+        DesktopTcpSession,
+        "connect_async",
+        connect_async_login,
+    )
 
     class ImmediateTransitionTimer:
         @staticmethod
         def singleShot(interval, callback):
-            if interval >= 400:
-                callback()
+            callback()
 
     monkeypatch.setattr(schema, "is_first_run", lambda: False)
     monkeypatch.setattr(login_module, "QTimer", ImmediateTransitionTimer)

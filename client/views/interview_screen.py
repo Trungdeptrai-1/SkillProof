@@ -155,25 +155,31 @@ class InterviewScreen(QWidget):
         sc_title.setStyleSheet("font-size:13px;font-weight:600;color:#132D4D;")
         sc_lay.addWidget(sc_title)
         sc_note = QLabel(
-            "Nhập ID ứng viên và chuyên gia từ trang Hồ sơ ứng tuyển "
-            "hoặc Hợp đồng chuyên môn."
+            "Chọn ứng viên và chuyên gia từ danh sách được phép truy cập."
         )
         sc_note.setWordWrap(True)
         sc_note.setStyleSheet("font-size:11px;color:#66768B;")
         sc_lay.addWidget(sc_note)
         schedule_form = QFormLayout()
         schedule_form.setSpacing(8)
-        self._candidate_id = QSpinBox()
-        self._candidate_id.setRange(1, 2147483647)
-        self._candidate_id.setToolTip(
-            "ID ứng viên — xem trong tab Hồ sơ ứng tuyển"
-        )
-        self._expert_id = QSpinBox()
-        self._expert_id.setRange(0, 2147483647)
-        self._expert_id.setSpecialValueText("Không chỉ định")
-        self._expert_id.setToolTip(
-            "ID chuyên gia — xem trong tab Hợp đồng (0 = không có)"
-        )
+        self._candidate_id = QComboBox()
+        self._candidate_id.setToolTip("Chọn ứng viên thực có trong danh sách.")
+        self._candidate_id.addItem("Chưa có ứng viên", 0)
+        self._expert_id = QComboBox()
+        self._expert_id.setToolTip("Chọn chuyên gia đã được phân công.")
+        self._expert_id.addItem("Không chỉ định", 0)
+        if callable(getattr(self._controller, "list_scheduling_options", None)):
+            options = self._controller.list_scheduling_options()
+            for candidate in options.candidates:
+                self._candidate_id.addItem(
+                    str(candidate.get("label") or candidate.get("name") or "Ứng viên"),
+                    int(candidate["id"]),
+                )
+            for expert in options.experts:
+                self._expert_id.addItem(
+                    str(expert.get("label") or expert.get("name") or "Chuyên gia"),
+                    int(expert["id"]),
+                )
         self._interview_title = QLineEdit()
         self._interview_title.setPlaceholderText("Ví dụ: Phỏng vấn kỹ thuật vòng 1")
         self._scheduled_at = QDateTimeEdit()
@@ -182,8 +188,8 @@ class InterviewScreen(QWidget):
         self._schedule_button = QPushButton("Tạo lịch phỏng vấn")
         self._schedule_button.setStyleSheet(secondary_button_style(font_size=12))
         self._schedule_button.clicked.connect(self._schedule_interview)
-        schedule_form.addRow("ID ứng viên:", self._candidate_id)
-        schedule_form.addRow("ID chuyên gia (tùy chọn):", self._expert_id)
+        schedule_form.addRow("Ứng viên:", self._candidate_id)
+        schedule_form.addRow("Chuyên gia:", self._expert_id)
         schedule_form.addRow("Tiêu đề:", self._interview_title)
         schedule_form.addRow("Thời gian:", self._scheduled_at)
         schedule_form.addRow("", self._schedule_button)
@@ -421,11 +427,16 @@ class InterviewScreen(QWidget):
         scheduled_at = self._scheduled_at.dateTime().toString(
             "yyyy-MM-dd'T'HH:mm:ss"
         )
+        candidate_id = int(self._candidate_id.currentData() or 0)
+        expert_id = int(self._expert_id.currentData() or 0)
+        if candidate_id <= 0:
+            self._status.set_status("Chọn ứng viên trước khi tạo lịch.", "error")
+            return
         result = self._controller.schedule_interview(
-            self._candidate_id.value(),
+            candidate_id,
             title,
             scheduled_at,
-            (self._expert_id.value(),) if self._expert_id.value() > 0 else (),
+            (expert_id,) if expert_id > 0 else (),
         )
         self._status.set_status(
             result.message or (

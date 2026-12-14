@@ -103,11 +103,8 @@ class MainWindow(QMainWindow):
                 certificate_controller,
             )
         ):
-            from app.integration.supplementary_adapters import (
-                create_supplementary_view_controllers,
-            )
-
-            supplementary_defaults = create_supplementary_view_controllers()
+            from app.integration.remote_adapters import create_remote_supplementary_controllers
+            supplementary_defaults = create_remote_supplementary_controllers()
         else:
             supplementary_defaults = (None, None, None, None, None)
         self._candidate_specialized_assessment_controller = (
@@ -135,18 +132,18 @@ class MainWindow(QMainWindow):
             if certificate_controller is not None
             else supplementary_defaults[4]
         )
-        self._admin_controller = AdminController()
+        from app.integration.remote_adapters import RemoteAdminAdapter
+        self._admin_controller = RemoteAdminAdapter()
         if (
             company_recruitment_controller is None
             or candidate_assessment_controller is None
         ):
-            from app.integration.recruitment_adapters import (
-                create_recruitment_view_controllers,
+            from app.integration.remote_adapters import (
+                RemoteCompanyRecruitmentAdapter,
+                RemoteCandidateAssessmentAdapter,
             )
-
-            default_company_controller, default_candidate_controller = (
-                create_recruitment_view_controllers()
-            )
+            default_company_controller = RemoteCompanyRecruitmentAdapter()
+            default_candidate_controller = RemoteCandidateAssessmentAdapter()
         else:
             default_company_controller = None
             default_candidate_controller = None
@@ -169,10 +166,12 @@ class MainWindow(QMainWindow):
     def _setup_window(self) -> None:
         self.setWindowTitle(APP_NAME)
         self.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
-        self.resize(WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT)
         screen = self.screen().availableGeometry()
-        x = (screen.width()  - WINDOW_DEFAULT_WIDTH)  // 2
-        y = (screen.height() - WINDOW_DEFAULT_HEIGHT) // 2
+        target_width = min(WINDOW_DEFAULT_WIDTH, max(WINDOW_MIN_WIDTH, screen.width() - 40))
+        target_height = min(WINDOW_DEFAULT_HEIGHT, max(WINDOW_MIN_HEIGHT, screen.height() - 40))
+        self.resize(target_width, target_height)
+        x = screen.x() + (screen.width() - target_width) // 2
+        y = screen.y() + (screen.height() - target_height) // 2
         self.move(x, y)
 
     def _setup_central_widget(self) -> None:
@@ -182,12 +181,8 @@ class MainWindow(QMainWindow):
     # ── Routing ban đầu ───────────────────────────────────────────────────────
 
     def _route_initial(self) -> None:
-        """Kiểm tra setup_done để chọn màn hình đầu tiên."""
-        from app.database.schema import is_first_run
-        if is_first_run():
-            self._show_first_run()
-        else:
-            self._show_welcome()
+        """Client bắt đầu bằng Welcome; setup Server được xử lý riêng."""
+        self._show_welcome()
 
     # ── FirstRun Setup ────────────────────────────────────────────────────────
 
@@ -207,7 +202,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "_welcome"):
             self._welcome = WelcomeScreen()
             self._welcome.on_get_started = self._on_go_to_login
-            self._welcome.on_learn_more  = self._on_learn_more
+            self._welcome.on_learn_more = self._show_register
             self._stack.addWidget(self._welcome)
         self._stack.setCurrentWidget(self._welcome)
 
@@ -318,25 +313,15 @@ class MainWindow(QMainWindow):
                 setattr(self, attribute, None)
 
     def _is_admin_session(self) -> bool:
-        from app.services.auth_service import SessionManager
-
-        session = SessionManager.instance()
-        return bool(
-            session.is_logged_in
-            and session.current_user is not None
-            and session.current_user.role == "admin"
-        )
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        return tcp.is_connected and tcp.get_user().get("role") == "admin"
 
     @staticmethod
     def _has_session_role(role: str) -> bool:
-        from app.services.auth_service import SessionManager
-
-        session = SessionManager.instance()
-        return bool(
-            session.is_logged_in
-            and session.current_user is not None
-            and session.current_user.role == role
-        )
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        return tcp.is_connected and tcp.get_user().get("role") == role
 
     def _show_user_management(self) -> None:
         if not self._is_admin_session():
@@ -395,16 +380,28 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentWidget(self._candidate_assessments)
 
     def _show_marketplace(self) -> None:
-        from app.services.auth_service import SessionManager
-
-        session = SessionManager.instance()
-        user = session.current_user
-        if not session.is_logged_in or user is None or user.role not in ("candidate", "company"):
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role not in ("candidate", "company"):
             return
         if self._marketplace is not None:
             self._stack.removeWidget(self._marketplace)
             self._marketplace.deleteLater()
-        self._marketplace = MarketplaceScreen(role=user.role)
+        if tcp.is_connected:
+            from app.integration.remote_adapters import (
+                RemoteDirectInvitationAdapter,
+                RemoteMarketplaceAdapter,
+            )
+            controller = RemoteMarketplaceAdapter()
+            invitation_controller = RemoteDirectInvitationAdapter()
+        else:
+            return
+        self._marketplace = MarketplaceScreen(
+            role=role,
+            controller=controller,
+            invitation_controller=invitation_controller,
+        )
         self._marketplace.on_back = self._on_recruitment_back
         self._stack.addWidget(self._marketplace)
         self._stack.setCurrentWidget(self._marketplace)
@@ -468,18 +465,16 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentWidget(self._grading_screen)
 
     def _show_interviews(self) -> None:
-        from app.services.auth_service import SessionManager
-
-        session = SessionManager.instance()
-        if (
-            not session.is_logged_in
-            or session.current_user is None
-            or session.current_user.role not in {"candidate", "company", "expert"}
-        ):
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role is None:
+            return
+        if role not in {"candidate", "company", "expert"}:
             return
         if self._interview_screen is None:
             self._interview_screen = InterviewScreen(
-                role=session.current_user.role,
+                role=role,
                 controller=self._interview_controller,
             )
             self._interview_screen.on_back = self._on_extended_workflow_back
@@ -489,12 +484,11 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentWidget(self._interview_screen)
 
     def _show_certificates(self) -> None:
-        from app.services.auth_service import SessionManager
-
-        session = SessionManager.instance()
-        if not session.is_logged_in or session.current_user is None:
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role is None:
             return
-        role = session.current_user.role
         if role not in {"candidate", "company", "expert", "admin"}:
             return
         if self._certificate_screen is None:
@@ -516,19 +510,23 @@ class MainWindow(QMainWindow):
 
     def _show_company_profile(self) -> None:
         """Hiển thị màn hình hồ sơ doanh nghiệp (chỉ role='company')."""
-        from app.services.auth_service import SessionManager
-        session = SessionManager.instance()
-        if not session.is_logged_in or session.current_user is None:
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role != "company":
             return
-        if session.current_user.role != "company":
-            return  # Không hiển thị cho role khác
 
         if self._company_profile is not None:
             self._stack.removeWidget(self._company_profile)
             self._company_profile.deleteLater()
             self._company_profile = None
 
-        self._company_profile = CompanyProfileScreen()
+        if tcp.is_connected:
+            from app.integration.remote_adapters import RemoteProfileAdapter
+            controller = RemoteProfileAdapter()
+        else:
+            return
+        self._company_profile = CompanyProfileScreen(controller=controller)
         self._company_profile.on_back = self._on_company_profile_back
         self._stack.addWidget(self._company_profile)
         self._stack.setCurrentWidget(self._company_profile)
@@ -542,11 +540,10 @@ class MainWindow(QMainWindow):
 
     def _show_candidate_profile(self) -> None:
         """Hiển thị màn hình hồ sơ ứng viên (chỉ role='candidate')."""
-        from app.services.auth_service import SessionManager
-        session = SessionManager.instance()
-        if not session.is_logged_in or session.current_user is None:
-            return
-        if session.current_user.role != "candidate":
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role != "candidate":
             return
 
         if self._candidate_profile is not None:
@@ -554,7 +551,12 @@ class MainWindow(QMainWindow):
             self._candidate_profile.deleteLater()
             self._candidate_profile = None
 
-        self._candidate_profile = CandidateProfileScreen()
+        if tcp.is_connected:
+            from app.integration.remote_adapters import RemoteProfileAdapter
+            controller = RemoteProfileAdapter()
+        else:
+            return
+        self._candidate_profile = CandidateProfileScreen(controller=controller)
         self._candidate_profile.on_back = self._on_candidate_profile_back
         self._stack.addWidget(self._candidate_profile)
         self._stack.setCurrentWidget(self._candidate_profile)
@@ -568,11 +570,10 @@ class MainWindow(QMainWindow):
 
     def _show_expert_profile(self) -> None:
         """Hiển thị màn hình hồ sơ chuyên gia (chỉ role='expert')."""
-        from app.services.auth_service import SessionManager
-        session = SessionManager.instance()
-        if not session.is_logged_in or session.current_user is None:
-            return
-        if session.current_user.role != "expert":
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role != "expert":
             return
 
         if self._expert_profile is not None:
@@ -580,7 +581,12 @@ class MainWindow(QMainWindow):
             self._expert_profile.deleteLater()
             self._expert_profile = None
 
-        self._expert_profile = ExpertProfileScreen()
+        if tcp.is_connected:
+            from app.integration.remote_adapters import RemoteProfileAdapter
+            controller = RemoteProfileAdapter()
+        else:
+            return
+        self._expert_profile = ExpertProfileScreen(controller=controller)
         self._expert_profile.on_back = self._on_expert_profile_back
         self._stack.addWidget(self._expert_profile)
         self._stack.setCurrentWidget(self._expert_profile)
@@ -594,11 +600,10 @@ class MainWindow(QMainWindow):
 
     def _show_expert_search(self) -> None:
         """Hiển thị màn hình tìm kiếm chuyên gia (chỉ role='company')."""
-        from app.services.auth_service import SessionManager
-        session = SessionManager.instance()
-        if not session.is_logged_in or session.current_user is None:
-            return
-        if session.current_user.role != "company":
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role != "company":
             return
 
         if self._expert_search is not None:
@@ -606,7 +611,16 @@ class MainWindow(QMainWindow):
             self._expert_search.deleteLater()
             self._expert_search = None
 
-        self._expert_search = ExpertSearchScreen()
+        if tcp.is_connected:
+            from app.integration.remote_adapters import RemoteExpertSearchAdapter, RemoteContractAdapter
+            search_controller = RemoteExpertSearchAdapter()
+            contract_controller = RemoteContractAdapter()
+        else:
+            return
+        self._expert_search = ExpertSearchScreen(
+            controller=search_controller,
+            contract_controller=contract_controller,
+        )
         self._expert_search.on_back = self._on_expert_search_back
         self._expert_search.on_view_contracts = self._show_contracts
         self._stack.addWidget(self._expert_search)
@@ -621,11 +635,10 @@ class MainWindow(QMainWindow):
 
     def _show_contracts(self) -> None:
         """Hiển thị màn hình quản lý hợp đồng (company hoặc expert)."""
-        from app.services.auth_service import SessionManager
-        session = SessionManager.instance()
-        if not session.is_logged_in or session.current_user is None:
-            return
-        if session.current_user.role not in ("company", "expert"):
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role not in ("company", "expert"):
             return
 
         if self._contracts is not None:
@@ -633,7 +646,12 @@ class MainWindow(QMainWindow):
             self._contracts.deleteLater()
             self._contracts = None
 
-        self._contracts = ContractManagementScreen()
+        if tcp.is_connected:
+            from app.integration.remote_adapters import RemoteContractAdapter
+            controller = RemoteContractAdapter()
+        else:
+            return
+        self._contracts = ContractManagementScreen(controller=controller)
         self._contracts.on_back = self._on_contracts_back
         self._contracts.on_find_experts = self._show_expert_search
         self._stack.addWidget(self._contracts)
@@ -648,11 +666,10 @@ class MainWindow(QMainWindow):
 
     def _show_tasks(self) -> None:
         """Hiển thị màn hình quản lý nhiệm vụ (company hoặc expert)."""
-        from app.services.auth_service import SessionManager
-        session = SessionManager.instance()
-        if not session.is_logged_in or session.current_user is None:
-            return
-        if session.current_user.role not in ("company", "expert"):
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role not in ("company", "expert"):
             return
 
         if self._tasks is not None:
@@ -660,7 +677,16 @@ class MainWindow(QMainWindow):
             self._tasks.deleteLater()
             self._tasks = None
 
-        self._tasks = TaskManagementScreen()
+        if tcp.is_connected:
+            from app.integration.remote_adapters import RemoteTaskAdapter, RemoteContractAdapter
+            controller = RemoteTaskAdapter()
+            contract_controller = RemoteContractAdapter()
+        else:
+            return
+        self._tasks = TaskManagementScreen(
+            controller=controller,
+            contract_controller=contract_controller,
+        )
         self._tasks.on_back = self._on_tasks_back
         self._stack.addWidget(self._tasks)
         self._stack.setCurrentWidget(self._tasks)
@@ -723,7 +749,7 @@ class MainWindow(QMainWindow):
     # ── TCP Demo ──────────────────────────────────────────────────────────────
 
     def _show_tcp_demo(self) -> None:
-        """Mở màn hình TCP Demo — phiên TCP độc lập, không ảnh hưởng session Desktop."""
+        """Mở trang chẩn đoán dùng lại DesktopTcpSession hiện tại."""
         from client.views.tcp_demo_screen import TCPDemoScreen
 
         # Ghi nhớ màn hình đang hiển thị để Back quay về đúng chỗ
@@ -767,8 +793,6 @@ class MainWindow(QMainWindow):
     # ── Đóng ứng dụng ────────────────────────────────────────────────────────
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        from app.database.connection import db
-        from app.services.auth_service import auth_service
         if self._tcp_demo is not None:
             self._tcp_demo.cleanup()
         # Đóng TCP session nếu đang kết nối
@@ -777,6 +801,4 @@ class MainWindow(QMainWindow):
             DesktopTcpSession.instance().disconnect()
         except Exception:
             pass
-        auth_controller.logout()
-        db.close()
         event.accept()

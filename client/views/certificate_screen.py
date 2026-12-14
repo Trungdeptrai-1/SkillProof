@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QComboBox,
     QFormLayout,
     QFrame,
     QHeaderView,
@@ -157,16 +158,20 @@ class CertificateScreen(QWidget):
         issue_lay.addWidget(i_note)
         issue_form = QFormLayout()
         issue_form.setSpacing(6)
-        self._user_id = QSpinBox()
-        self._user_id.setRange(0, 2147483647)
-        self._user_id.setSpecialValueText("Chọn Candidate")
-        self._user_id.setValue(0)
-        self._user_id.setToolTip("ID ứng viên — xem trong Quản lý người dùng")
-        self._skill_id = QSpinBox()
-        self._skill_id.setRange(0, 2147483647)
-        self._skill_id.setSpecialValueText("Chọn kỹ năng")
-        self._skill_id.setValue(0)
-        self._skill_id.setToolTip("ID kỹ năng — xem trong Danh mục kỹ năng")
+        self._user_id = QComboBox()
+        self._user_id.addItem("Chọn ứng viên", 0)
+        self._user_id.setToolTip("Chọn ứng viên có trong danh sách.")
+        self._skill_id = QComboBox()
+        self._skill_id.addItem("Chọn kỹ năng", 0)
+        self._skill_id.setToolTip("Chọn kỹ năng đã được quản lý.")
+        self._user_id.value = lambda: int(self._user_id.currentData() or 0)
+        self._skill_id.value = lambda: int(self._skill_id.currentData() or 0)
+        self._user_id.setValue = lambda value: self._set_combo_value(
+            self._user_id, int(value), "Ứng viên"
+        )
+        self._skill_id.setValue = lambda value: self._set_combo_value(
+            self._skill_id, int(value), "Kỹ năng"
+        )
         self._issue_button = QPushButton("Cấp chứng chỉ")
         self._issue_button.setStyleSheet(
             primary_button_style(font_size=12, padding="8px 14px")
@@ -175,8 +180,8 @@ class CertificateScreen(QWidget):
         self._revoke_button = QPushButton("Thu hồi chứng chỉ đã chọn")
         self._revoke_button.setStyleSheet(secondary_button_style(font_size=12))
         self._revoke_button.clicked.connect(self._revoke_certificate)
-        issue_form.addRow("ID ứng viên:", self._user_id)
-        issue_form.addRow("ID kỹ năng:", self._skill_id)
+        issue_form.addRow("Ứng viên:", self._user_id)
+        issue_form.addRow("Kỹ năng:", self._skill_id)
         issue_form.addRow("", self._issue_button)
         issue_form.addRow("", self._revoke_button)
         issue_lay.addLayout(issue_form)
@@ -271,6 +276,22 @@ class CertificateScreen(QWidget):
         self._skill_id.setEnabled(can_issue)
         self._verify_code.setEnabled(can_verify)
         self._verify_button.setEnabled(can_verify)
+
+    @staticmethod
+    def _select_combo_data(combo: QComboBox, data: int) -> None:
+        for index in range(combo.count()):
+            if int(combo.itemData(index) or 0) == data:
+                combo.setCurrentIndex(index)
+                return
+
+    def _set_combo_value(self, combo: QComboBox, data: int, kind: str) -> None:
+        if data <= 0:
+            combo.setCurrentIndex(0)
+            return
+        self._select_combo_data(combo, data)
+        if combo.currentData() != data:
+            combo.addItem(f"{kind} #{data}", data)
+            combo.setCurrentIndex(combo.count() - 1)
 
     def _issue_certificate(self) -> None:
         if self._controller is None or self._role not in self._MANAGER_ROLES:

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -139,7 +140,8 @@ class UserManagementScreen(QWidget):
         controls = QHBoxLayout()
         self._search_input = QLineEdit()
         self._search_input.setPlaceholderText("Tìm theo tên, email hoặc tên đăng nhập")
-        self._search_input.setFixedHeight(38)
+        self._search_input.setMinimumHeight(36)
+        self._search_input.setMaximumHeight(44)
         self._search_input.textChanged.connect(
             lambda _text: self.refresh()
         )
@@ -183,7 +185,12 @@ class UserManagementScreen(QWidget):
             QAbstractItemView.SelectionMode.SingleSelection
         )
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._table.horizontalHeader().setStretchLastSection(True)
+        header = self._table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self._table.itemSelectionChanged.connect(self._selection_changed)
         layout.addWidget(self._table, stretch=1)
 

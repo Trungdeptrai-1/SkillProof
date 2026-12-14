@@ -38,12 +38,16 @@ STATUS_LABELS = {
 class ContractManagementScreen(QWidget):
     """Màn hình quản lý hợp đồng. Callbacks: on_back, on_find_experts."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        controller=None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         self._on_back_cb = None
         self._on_find_experts_cb = None
-        self._controller = ContractController()
+        self._controller = controller or ContractController()
         self._setup_ui()
         self._load_contracts()
         QTimer.singleShot(80, self._animate_in)
@@ -189,8 +193,13 @@ class ContractManagementScreen(QWidget):
         date_lbl.setStyleSheet(f"color:{COLOR_TEXT_MUTED};font-size:11px;"); hr.addWidget(date_lbl)
         cl.addLayout(hr)
         # Names
-        user = SessionManager.instance().current_user
-        if user and user.role == "company":
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role is None:
+            user = SessionManager.instance().current_user
+            role = user.role if user else None
+        if role == "company":
             name_text = f"Chuyên gia: {c.expert_title or '—'}"
         else:
             name_text = f"Doanh nghiệp: {c.company_name or '—'}"
@@ -206,10 +215,16 @@ class ContractManagementScreen(QWidget):
         return card
 
     def _get_action_buttons(self, c: ContractModel) -> list[QPushButton]:
-        user = SessionManager.instance().current_user
-        if not user: return []
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        tcp = DesktopTcpSession.instance()
+        role = tcp.get_user().get("role") if tcp.is_connected else None
+        if role is None:
+            user = SessionManager.instance().current_user
+            role = user.role if user else None
+        if not role:
+            return []
         btns = []
-        if user.role == "company":
+        if role == "company":
             if c.status == "pending_expert":
                 b = QPushButton("Hủy đề nghị"); b.setFixedHeight(34)
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -228,7 +243,7 @@ class ContractManagementScreen(QWidget):
                     QPushButton:hover{{background:rgba(231,76,60,0.2);}}""")
                 b2.clicked.connect(lambda _, cid=c.id: self._do_action("terminate", cid))
                 btns.extend([b1, b2])
-        elif user.role == "expert":
+        elif role == "expert":
             if c.status == "pending_expert":
                 b1 = QPushButton("Chấp thuận"); b1.setFixedHeight(34)
                 b1.setCursor(Qt.CursorShape.PointingHandCursor)

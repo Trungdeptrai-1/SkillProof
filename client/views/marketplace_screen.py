@@ -15,11 +15,11 @@ from client.components.candidate_marketplace_cards import list_card, status_labe
 
 
 STYLE = """
-QWidget#MarketplaceRoot { background: #F4F7FB; color: #172B4D; font-family: 'Segoe UI'; }
+QWidget#MarketplaceRoot { background: #F1F5F9; color: #0F172A; font-family: 'Segoe UI'; }
 QLabel { background: transparent; border: none; }
 QCheckBox { background: transparent; spacing: 10px; color: #334155; }
-QLabel#PageTitle { font-size: 26px; font-weight: 700; color: #12233F; }
-QLabel#SectionTitle { font-size: 15px; font-weight: 650; color: #172B4D; }
+QLabel#PageTitle { font-size: 24px; font-weight: 700; color: #102A43; }
+QLabel#SectionTitle { font-size: 15px; font-weight: 650; color: #0F172A; }
 QLabel#Status { color: #475569; font-size: 12px; }
 QLineEdit, QTextEdit, QComboBox, QDateTimeEdit { background: white; border: 1px solid #D8E1ED;
     border-radius: 9px; padding: 10px; font-size: 13px; color: #172B4D; selection-background-color: #D9E9FF; }

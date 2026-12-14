@@ -19,7 +19,6 @@ from PySide6.QtCore    import Qt
 from app.utils.constants  import APP_NAME, APP_VERSION, DATA_DIR
 from app.utils.helpers    import setup_logging, ensure_dir
 from app.utils.styles     import GLOBAL_STYLE
-from app.database         import create_all_tables
 from app.ui.main_window   import MainWindow
 
 
@@ -32,12 +31,6 @@ def main() -> int:
 
     # ── Khởi tạo CSDL ────────────────────────────────────────────────────────
     ensure_dir(DATA_DIR)
-    try:
-        create_all_tables()
-        logger.info("CSDL sẵn sàng.")
-    except Exception as exc:
-        logger.critical("Không thể khởi tạo CSDL: %s", exc)
-        return 1
 
     # ── Khởi tạo ứng dụng Qt ─────────────────────────────────────────────────
     app = QApplication(sys.argv)
