@@ -335,6 +335,16 @@ class CompanyRecruitmentScreen(QWidget):
         self._question_prompt = QLineEdit()
         self._question_prompt.setPlaceholderText("Nội dung câu hỏi")
         question_group.addWidget(self._question_prompt)
+        self._question_kind = QComboBox()
+        for label, kind in (("Trắc nghiệm", "multiple_choice"), ("Tự luận", "essay"), ("Lập trình (Coding)", "coding")):
+            self._question_kind.addItem(label, kind)
+        self._question_points = QSpinBox()
+        self._question_points.setRange(1, 100)
+        self._question_points.setValue(10)
+        type_form = QFormLayout()
+        type_form.addRow("Dạng câu hỏi", self._question_kind)
+        type_form.addRow("Điểm tối đa", self._question_points)
+        question_group.addLayout(type_form)
         options_row = QHBoxLayout()
         self._question_options: list[QLineEdit] = []
         for letter in ("A", "B", "C", "D"):
@@ -347,6 +357,18 @@ class CompanyRecruitmentScreen(QWidget):
         for index, letter in enumerate(("A", "B", "C", "D")):
             self._correct_option.addItem(f"Đáp án đúng: {letter}", index)
         question_group.addWidget(self._correct_option)
+        self._coding_fields = QWidget()
+        coding_form = QFormLayout(self._coding_fields)
+        self._coding_language = QComboBox()
+        self._coding_language.addItem("Python", "python")
+        self._coding_input = QLineEdit()
+        self._coding_output = QLineEdit()
+        coding_form.addRow("Ngôn ngữ", self._coding_language)
+        coding_form.addRow("Input mẫu", self._coding_input)
+        coding_form.addRow("Output mẫu", self._coding_output)
+        question_group.addWidget(self._coding_fields)
+        self._question_kind.currentIndexChanged.connect(self._question_kind_changed)
+        self._question_kind_changed()
         self._question_add = QPushButton("Thêm câu hỏi")
         self._question_add.setStyleSheet(secondary_button_style(font_size=12))
         self._question_add.clicked.connect(self._add_question)
@@ -784,6 +806,8 @@ class CompanyRecruitmentScreen(QWidget):
                     "completed": "Đã hoàn thành",
                     "graded": "Đã chấm",
                     "published": "Đã công bố",
+                    "released": "Đã công bố",
+                    "grading": "Chờ chuyên gia chấm",
                 }.get(result.status, result.status),
                 result.submitted_at,
             )
@@ -929,6 +953,13 @@ class CompanyRecruitmentScreen(QWidget):
         self._position_save.setText("Tạo vị trí")
         self._positions_table.clearSelection()
 
+    def _question_kind_changed(self, *_args) -> None:
+        kind = self._question_kind.currentData()
+        for option in self._question_options:
+            option.setVisible(kind == "multiple_choice")
+        self._correct_option.setVisible(kind == "multiple_choice")
+        self._coding_fields.setVisible(kind == "coding")
+
     def _add_question(self) -> None:
         if self._controller is None:
             return
@@ -939,6 +970,22 @@ class CompanyRecruitmentScreen(QWidget):
         )
         if not prompt:
             self._status.set_status("Nội dung câu hỏi không được để trống.", "error")
+            return
+        kind = self._question_kind.currentData()
+        if kind != "multiple_choice":
+            if kind == "coding" and not self._coding_output.text().strip():
+                self._status.set_status("Nhập output mẫu cho câu Coding.", "error")
+                return
+            self._question_drafts.append(QuestionDraft(
+                prompt, (), -1, kind, self._question_points.value(),
+                self._coding_input.text(), self._coding_output.text(),
+                self._coding_language.currentData(),
+            ))
+            self._render_questions()
+            self._question_prompt.clear()
+            self._coding_input.clear()
+            self._coding_output.clear()
+            self._status.set_status(f"Đã thêm câu hỏi ({len(self._question_drafts)}).", "success")
             return
         if last_filled < 1 or any(not value for value in entered[: last_filled + 1]):
             self._status.set_status(
@@ -955,6 +1002,7 @@ class CompanyRecruitmentScreen(QWidget):
             prompt=prompt,
             options=tuple(entered[: last_filled + 1]),
             correct_option_index=correct_index,
+            points=self._question_points.value(),
         )
         self._question_drafts.append(draft)
         self._render_questions()
@@ -971,8 +1019,8 @@ class CompanyRecruitmentScreen(QWidget):
         for row, question in enumerate(self._question_drafts):
             values = (
                 question.prompt,
-                " | ".join(question.options),
-                chr(ord("A") + question.correct_option_index),
+                " | ".join(question.options) if question.kind == "multiple_choice" else ("Tự luận" if question.kind == "essay" else "Coding"),
+                chr(ord("A") + question.correct_option_index) if question.kind == "multiple_choice" else f"Chuyên gia chấm ({question.points}đ)",
             )
             for column, value in enumerate(values):
                 self._questions_table.setItem(row, column, QTableWidgetItem(value))
@@ -1049,3 +1097,4 @@ class CompanyRecruitmentScreen(QWidget):
     def _handle_back(self) -> None:
         if self._on_back_cb is not None:
             self._on_back_cb()
+
