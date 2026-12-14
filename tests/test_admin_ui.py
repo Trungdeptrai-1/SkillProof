@@ -198,6 +198,7 @@ def remote_login(fresh_db):
     from server.network.tcp_server import SkillProofTCPServer
 
     session = DesktopTcpSession.instance()
+    previous_host, previous_port = session.host, session.port
     session.disconnect()
     server = SkillProofTCPServer(host="127.0.0.1", port=0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -249,9 +250,34 @@ def remote_login(fresh_db):
         yield login
     finally:
         session.disconnect()
+        session.configure(previous_host, previous_port)
         server.stop()
         thread.join(timeout=5)
         assert not thread.is_alive(), "TCP server did not stop"
+
+
+def test_remote_candidate_profile_create_and_update(fresh_db, remote_login):
+    from app.integration.remote_adapters import RemoteProfileAdapter
+
+    credentials = _insert_user(
+        fresh_db, "candidate_profile_tcp", "candidate-profile-tcp@example.com",
+        "candidate", "Candidate TCP"
+    )
+    user = remote_login(*credentials)
+    adapter = RemoteProfileAdapter()
+    created = adapter.create_profile("Developer", "Profile bio", "https://example.com", 2)
+    assert created.success, created.message
+    assert created.profile.user_id == user.id
+    assert created.profile.headline == "Developer"
+    assert created.profile.years_experience == 2
+    updated = adapter.update_profile("Senior Developer", "New bio", "https://example.org", 5)
+    assert updated.success, updated.message
+    assert updated.profile.headline == "Senior Developer"
+    row = fresh_db.fetchone(
+        "SELECT headline, bio, portfolio_url, years_experience FROM candidate_profiles WHERE user_id=?",
+        (user.id,),
+    )
+    assert tuple(row) == ("Senior Developer", "New bio", "https://example.org", 5)
 
 
 def test_admin_dashboard_routes_and_admin_features_use_real_controller(
