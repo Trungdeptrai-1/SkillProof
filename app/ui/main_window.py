@@ -427,6 +427,10 @@ class MainWindow(QMainWindow):
     def _show_candidate_special_assessments(self) -> None:
         if not self._has_session_role("candidate"):
             return
+        from app.integration.remote_adapters import RemoteCandidateAssessmentAdapter
+        if isinstance(self._candidate_assessment_controller, RemoteCandidateAssessmentAdapter):
+            self._show_candidate_assessments()
+            return
         if self._candidate_special_assessments is None:
             self._candidate_special_assessments = CandidateSpecialAssessmentScreen(
                 controller=self._candidate_specialized_assessment_controller
@@ -808,3 +812,4 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         event.accept()
+
