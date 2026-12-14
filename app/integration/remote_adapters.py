@@ -554,7 +554,16 @@ class RemoteDirectInvitationAdapter(RemoteSessionAdapter):
         data, error = self._send(action, payload)
         from server.services.marketplace_service import MarketplaceResult
         if error:
-            return MarketplaceResult("not_found", {"error": error})
+            result = MarketplaceResult("not_found", {"error": error})
+            result.message = error
+            return result
+        if action in ("DIRECT_INVITE_SENT", "DIRECT_INVITE_RECEIVED"):
+            rows = (data or {}).get("invitations")
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                result = MarketplaceResult("db_error")
+                result.message = "Máy chủ trả danh sách lời mời không hợp lệ."
+                return result
+            return MarketplaceResult("success", rows)
         return MarketplaceResult("success", data)
 
 
@@ -567,6 +576,27 @@ class RemoteMarketplaceAdapter(RemoteSessionAdapter):
             result.message = error
             return result
         return MarketplaceResult("success", data)
+
+    def list_positions(self):
+        result = self._result("POSITION_LIST")
+        if result.success:
+            result.data = (result.data or {}).get("positions", [])
+        return result
+
+    def list_assessment_exams(self):
+        result = self._result("EXAM_LIST_COMPANY")
+        if result.success:
+            result.data = [
+                exam for exam in (result.data or {}).get("exams", [])
+                if exam.get("is_published") in (True, 1)
+            ]
+        return result
+
+    def invite_applicant_to_exam(self, application_id, exam_id):
+        return self._result(
+            "MARKETPLACE_INVITE_APPLICANT_TO_EXAM",
+            {"application_id": application_id, "exam_id": exam_id},
+        )
 
     def browse_jobs(self, search="", location=""):
         result = self._result("MARKETPLACE_BROWSE_JOBS", {"search": search, "location": location})
