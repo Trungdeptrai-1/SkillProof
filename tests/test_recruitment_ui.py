@@ -604,3 +604,89 @@ def test_candidate_refresh_result_after_company_release(qt_app):
     finally:
         screen.close()
         screen.deleteLater()
+
+
+
+def test_remote_mixed_exam_expert_grading_and_auto_release(fresh_db, tcp_login):
+    from app.integration.remote_adapters import (
+        RemoteCandidateAssessmentAdapter, RemoteCompanyRecruitmentAdapter,
+        RemoteManualGradingAdapter,
+    )
+    from app.utils.helpers import hash_password
+
+    password = "MixedExamPass1"
+    ids = {}
+    roles = {"company": "company", "candidate": "candidate", "expert": "expert", "other": "expert"}
+    for name, role in roles.items():
+        email = f"{name}-mixed@example.test"
+        fresh_db.execute(
+            "INSERT INTO users(username,email,password,full_name,role,is_active) VALUES(?,?,?,?,?,1)",
+            (name + "-mixed", email, hash_password(password), name.title(), role),
+        )
+        ids[name] = fresh_db.fetchone("SELECT id FROM users WHERE email=?", (email,))["id"]
+    fresh_db.execute("INSERT INTO candidate_profiles(user_id,is_discoverable) VALUES(?,1)", (ids["candidate"],))
+    for name in ("expert", "other"):
+        fresh_db.execute(
+            "INSERT INTO company_expert_contracts(company_id,expert_id,contract_code,status) VALUES(?,?,?,'active')",
+            (ids["company"], ids[name], "MIXED-" + name),
+        )
+    tcp_login("company-mixed@example.test", password)
+    company = RemoteCompanyRecruitmentAdapter()
+    assert company.create_position("Mixed job", "Demo", "Python", "Da Nang", "published").success
+    job_id = company.list_positions().items[0].id
+    questions = (
+        QuestionDraft("2+2?", ("4", "5"), 0, points=2),
+        QuestionDraft("Explain a loop.", (), -1, "essay", 3),
+        QuestionDraft("Print the input.", (), -1, "coding", 5, "5", "5"),
+    )
+    created = company.create_assessment("Mixed exam", "Three sections", 30, questions, expert_id=ids["expert"])
+    assert created.success, created.message
+    exam_id = company.list_assessments().items[0].id
+    assert company.send_invitation(job_id, exam_id, ids["candidate"]).success
+
+    tcp_login("candidate-mixed@example.test", password)
+    candidate = RemoteCandidateAssessmentAdapter()
+    invitation_id = candidate.list_invitations().items[0].id
+    opened = candidate.get_exam(invitation_id)
+    assert opened.success, opened.message
+    mcq, essay, coding = opened.exam.questions
+    assert [q.kind for q in opened.exam.questions] == ["multiple_choice", "essay", "coding"]
+    assert coding.public_cases == (("5", "5"),)
+    assert candidate.save_answer(invitation_id, mcq.id, mcq.options[0].id).success
+    assert not candidate.submit_exam(invitation_id).success
+    assert candidate.save_written_answer(invitation_id, essay.id, "Repeat an operation.").success
+    assert not candidate.save_written_answer(invitation_id, coding.id, "print(input())", "invalid").success
+    assert candidate.save_written_answer(invitation_id, coding.id, "print(input())", "python").success
+    reopened = candidate.get_exam(invitation_id)
+    assert reopened.success, reopened.message
+    assert reopened.exam.questions[1].saved_answer == "Repeat an operation."
+    assert reopened.exam.questions[2].saved_answer == "print(input())"
+    assert candidate.submit_exam(invitation_id).success
+    before = candidate.get_result(invitation_id)
+    assert before.success and before.result.score is None and before.result.status == "grading"
+
+    tcp_login("expert-mixed@example.test", password)
+    grading = RemoteManualGradingAdapter()
+    pending = grading.list_submissions_for_grading()
+    assert pending.success, pending.message
+    assert {item.kind for item in pending.items} == {"essay", "coding"}
+    essay_row = next(row for row in pending.items if row.kind == "essay")
+    coding_row = next(row for row in pending.items if row.kind == "coding")
+    tcp_login("other-mixed@example.test", password)
+    assert not grading.list_submissions_for_grading().items
+    assert not grading.save_grade(essay_row.id, 3, "Not assigned").success
+    tcp_login("expert-mixed@example.test", password)
+    assert not grading.save_grade(essay_row.id, 4, "Invalid score").success
+    assert grading.save_grade(essay_row.id, 0, "Needs detail").success
+    tcp_login("candidate-mixed@example.test", password)
+    assert candidate.get_result(invitation_id).result.score is None
+    tcp_login("expert-mixed@example.test", password)
+    assert grading.save_grade(coding_row.id, 5, "Correct").success
+    tcp_login("candidate-mixed@example.test", password)
+    after = candidate.get_result(invitation_id)
+    assert after.success and after.result.status == "released"
+    assert (after.result.score, after.result.max_score) == (7, 10)
+    tcp_login("company-mixed@example.test", password)
+    rows = company.list_results()
+    assert rows.success and rows.items[0].status == "released"
+    assert rows.items[0].score == 7
