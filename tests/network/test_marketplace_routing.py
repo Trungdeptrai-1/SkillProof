@@ -27,9 +27,14 @@ class TestMarketplaceRouting(unittest.TestCase):
                 user_id INTEGER PRIMARY KEY REFERENCES users(id),
                 headline TEXT, bio TEXT, portfolio_url TEXT, years_experience INTEGER
             );
+            CREATE TABLE company_profiles(
+                user_id INTEGER PRIMARY KEY REFERENCES users(id),
+                company_name TEXT
+            );
             CREATE TABLE job_postings(
                 id INTEGER PRIMARY KEY, company_id INTEGER REFERENCES users(id),
-                title TEXT, status TEXT
+                title TEXT, status TEXT, description TEXT, requirements TEXT,
+                location TEXT, created_at TEXT
             );
             INSERT INTO users(id, full_name, email, role) VALUES
                 (1,'Company','company@test.local','company'),
@@ -37,7 +42,7 @@ class TestMarketplaceRouting(unittest.TestCase):
                 (3,'Candidate B','b@test.local','candidate');
             INSERT INTO users VALUES
                 (4,'Deleted','d@test.local','candidate',1,1);
-            INSERT INTO job_postings VALUES
+            INSERT INTO job_postings(id,company_id,title,status) VALUES
                 (1,1,'Java Developer','published'), (2,1,'Python Developer','published');
         """)
         migrate_job_marketplace(self.conn)
@@ -127,3 +132,27 @@ class TestMarketplaceRouting(unittest.TestCase):
         result = self.clients[1].send("SERVER_INFO")
         self.assertTrue(result.success)
         self.assertEqual(result.data["app_version"], APP_VERSION)
+
+    def test_application_duplicate_and_company_listing(self):
+        self.ok(2, "MARKETPLACE_SAVE_JOB", job_id=1)
+        first = self.ok(2, "MARKETPLACE_BROWSE_JOBS", search="Java")["jobs"]
+        self.assertEqual(len(first), 1)
+        self.assertEqual((first[0]["saved"], first[0]["applied"]), (1, 0))
+        submitted = self.ok(2, "MARKETPLACE_APPLY", job_id=1, cover_letter="First application")
+        duplicate = self.send(2, "MARKETPLACE_APPLY", job_id=1, cover_letter="Duplicate")
+        self.assertFalse(duplicate.success)
+        self.assertIn("đã nộp đơn", duplicate.error)
+        jobs = self.ok(2, "MARKETPLACE_BROWSE_JOBS", search="Java")["jobs"]
+        self.assertEqual(jobs[0]["applied"], 1)
+        mine = self.ok(2, "MARKETPLACE_MY_APPLICATIONS")["applications"]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0]["title"], "Java Developer")
+        applicants = self.ok(1, "MARKETPLACE_APPLICANTS", job_id=1)["applications"]
+        self.assertEqual(len(applicants), 1)
+        self.assertEqual(applicants[0]["id"], submitted["application_id"])
+        self.assertEqual(applicants[0]["full_name"], "Candidate A")
+        self.assertEqual(applicants[0]["cover_letter"], "First application")
+        self.assertEqual(self.ok(1, "MARKETPLACE_APPLICANTS", job_id=2)["applications"], [])
+        self.assertEqual(self.ok(3, "MARKETPLACE_MY_APPLICATIONS")["applications"], [])
+        self.assertFalse(self.send(1, "MARKETPLACE_BROWSE_JOBS").success)
+        self.assertFalse(self.send(2, "MARKETPLACE_APPLICANTS", job_id=1).success)
