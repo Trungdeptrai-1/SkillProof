@@ -88,6 +88,7 @@ class MainWindow(QMainWindow):
         self._marketplace: MarketplaceScreen | None = None
         self._candidate_special_assessments: CandidateSpecialAssessmentScreen | None = None
         self._grading_screen: GradingScreen | None = None
+        self._question_bank_screen = None
         self._exam_monitor: ExamMonitorScreen | None = None
         self._interview_screen: InterviewScreen | None = None
         self._certificate_screen: CertificateScreen | None = None
@@ -304,6 +305,7 @@ class MainWindow(QMainWindow):
         for attribute in (
             "_candidate_special_assessments",
             "_grading_screen",
+            "_question_bank_screen",
             "_exam_monitor",
             "_interview_screen",
             "_certificate_screen",
@@ -417,6 +419,7 @@ class MainWindow(QMainWindow):
             "candidate_specialized": self._show_candidate_special_assessments,
             "exam_monitor": self._show_exam_monitor,
             "manual_grading": self._show_grading,
+            "question_bank": self._show_question_bank,
             "interviews": self._show_interviews,
             "certificates": self._show_certificates,
         }
@@ -453,6 +456,17 @@ class MainWindow(QMainWindow):
         else:
             self._exam_monitor.refresh()
         self._stack.setCurrentWidget(self._exam_monitor)
+
+    def _show_question_bank(self) -> None:
+        if not self._has_session_role("expert"):
+            return
+        if self._question_bank_screen is None:
+            from client.views.question_bank_screen import QuestionBankScreen
+            self._question_bank_screen = QuestionBankScreen(self._on_extended_workflow_back)
+            self._stack.addWidget(self._question_bank_screen)
+        else:
+            self._question_bank_screen.refresh()
+        self._stack.setCurrentWidget(self._question_bank_screen)
 
     def _show_grading(self) -> None:
         if not (
