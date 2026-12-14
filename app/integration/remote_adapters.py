@@ -71,18 +71,17 @@ class RemoteAdminAdapter(RemoteSessionAdapter):
         if error:
             return RemoteStatisticsResult(False, error, None)
         raw = (data or {}).get("statistics") or {}
-        users_by_role = raw.get("users_by_role") or {}
         stats = RemoteStatistics(
             total_users=int(raw.get("total_users", 0)),
             active_users=int(raw.get("active_users", 0)),
             inactive_users=int(raw.get("inactive_users", 0)),
             deleted_users=int(raw.get("deleted_users", 0)),
-            candidate_profiles=int(users_by_role.get("candidate", 0)),
-            company_profiles=int(users_by_role.get("company", 0)),
-            expert_profiles=int(users_by_role.get("expert", 0)),
-            total_skills=0,
-            active_skills=0,
-            inactive_skills=0,
+            candidate_profiles=int(raw.get("candidate_profiles", 0)),
+            company_profiles=int(raw.get("company_profiles", 0)),
+            expert_profiles=int(raw.get("expert_profiles", 0)),
+            total_skills=int(raw.get("total_skills", 0)),
+            active_skills=int(raw.get("active_skills", 0)),
+            inactive_skills=int(raw.get("inactive_skills", 0)),
         )
         return RemoteStatisticsResult(True, "", stats)
 
