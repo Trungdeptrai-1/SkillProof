@@ -897,6 +897,9 @@ def handle_exam_action(
                 return ExamResult(ExamResult.WRONG_ROLE)
             return session.user_id
 
+    if action.startswith("EXAM_BANK_"):
+        from server.network.question_bank import handle_question_bank
+        return handle_question_bank(action, payload, session, connection)
     repo = RecruitmentRepository(connection)
     service = TcpExamService(repo, repo)
     try:
