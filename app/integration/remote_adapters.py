@@ -255,7 +255,34 @@ class RemoteProfileResult:
     status: str = "success"
 
 
+class RemoteQuestionBankAdapter(RemoteSessionAdapter):
+    def list_skills(self):
+        return self._send("EXAM_BANK_SKILLS")
+
+    def list_questions(self, skill_id, expert_id=None):
+        return self._send("EXAM_BANK_LIST", {"skill_id": skill_id, "expert_id": expert_id})
+
+    def add(self, payload):
+        return self._send("EXAM_BANK_ADD", payload)
+
+    def add_python_sample(self, skill_id):
+        return self._send("EXAM_BANK_PYTHON_SAMPLE", {"skill_id": skill_id})
+
+
 class RemoteCompanyRecruitmentAdapter(CompanyRecruitmentAdapter, RemoteSessionAdapter):
+    bank_mode = True
+
+    def list_bank_questions(self, skill_id, expert_id):
+        return RemoteQuestionBankAdapter().list_questions(skill_id, expert_id)
+
+    def create_bank_assessment(self, title, description, duration, skill_id, expert_id, question_ids):
+        from client.views.recruitment_contracts import ActionResult
+        data, error = self._send("EXAM_BANK_CREATE_PAPER", {
+            "title": title, "description": description, "duration_min": duration,
+            "skill_id": skill_id, "expert_id": expert_id, "question_ids": question_ids,
+        })
+        return ActionResult(False, error) if error else ActionResult(True, (data or {}).get("message", ""))
+
     def __init__(self) -> None:
         RemoteSessionAdapter.__init__(self)
 
