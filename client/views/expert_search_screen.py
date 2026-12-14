@@ -281,12 +281,21 @@ class ExpertSearchScreen(QWidget):
         if callable(self._on_view_contracts_cb): self._on_view_contracts_cb()
 
     def _animate_in(self):
+        if not self.isVisible():
+            return
         self._eff = QGraphicsOpacityEffect(self); self.setGraphicsEffect(self._eff)
         self._eff.setOpacity(0.0)
         self._anim = QPropertyAnimation(self._eff, b"opacity")
         self._anim.setDuration(400); self._anim.setStartValue(0.0)
         self._anim.setEndValue(1.0); self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.start()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        animation = getattr(self, "_anim", None)
+        if animation is not None:
+            animation.stop()
+            animation.deleteLater()
+        super().closeEvent(event)
 
     def refresh(self) -> None:
         self._on_search()

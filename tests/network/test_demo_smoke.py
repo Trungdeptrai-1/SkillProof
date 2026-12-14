@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import sys
+import gc
 
 import pytest
 
@@ -29,12 +30,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 @pytest.fixture(scope="module")
 def qt_app():
     """Tạo QApplication offscreen dùng chung cho toàn bộ module."""
+    from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtWidgets import QApplication
     app = QApplication.instance()
     if app is None:
         app = QApplication(["test", "-platform", "offscreen"])
     yield app
-    # Không gọi app.quit() ở đây — tránh phá QApplication cho các test khác
+    for widget in list(app.topLevelWidgets()):
+        widget.close()
+        widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    gc.collect()
 
 
 # ═══════════════════════════════════════════════════════════════════════════

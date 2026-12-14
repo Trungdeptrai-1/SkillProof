@@ -336,6 +336,14 @@ class CandidateAssessmentScreen(QWidget):
         ):
             widget.setEnabled(False)
 
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if hasattr(self, "_options_group"):
+            self._options_group.setExclusive(False)
+            for button in list(self._option_buttons.values()):
+                self._options_group.removeButton(button)
+            self._options_group.setExclusive(True)
+        super().closeEvent(event)
+
     def refresh_invitations(self) -> str | None:
         if self._controller is None:
             self._set_unavailable()

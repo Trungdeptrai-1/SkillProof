@@ -427,6 +427,7 @@ class DemoWindow(QWidget):
 
         self._btn_ping      = QPushButton("📡  PING")
         self._btn_server_info = QPushButton("ℹ️  SERVER_INFO")
+        self._btn_sinfo = self._btn_server_info
         self._btn_list_jobs = QPushButton("📋  Danh sách việc làm")
         self._btn_my_apps   = QPushButton("📄  Đơn của tôi")
         self._btn_comp_apps = QPushButton("🏢  Đơn doanh nghiệp")
@@ -649,12 +650,7 @@ class DemoWindow(QWidget):
             f"border-radius:4px;font-size:12px;}}"
             f"QPushButton:hover{{background:#D0D8E4;}}"
         )
-        clr.clicked.connect(lambda: (
-            self._req_view.clear(),
-            self._resp_view.clear(),
-            self._tabs.setTabText(5, "📡 TCP Log"),
-            self._statusbar.showMessage("Đã xóa log."),
-        ))
+        clr.clicked.connect(self._clear_log)
         lay.addWidget(clr)
         return w
 
@@ -819,15 +815,22 @@ class DemoWindow(QWidget):
 
     @Slot(str)
     def _on_error(self, msg: str) -> None:
+        self._set_connected(False)
+        self._set_logged_in(False)
+        self._token = ""
+        self._role = ""
         self._btn_connect.setEnabled(True)
         self._btn_login.setEnabled(True)
-        # Chỉ bật lại nút nộp đơn nếu đang là candidate và đã kết nối
-        if self._role == "candidate" and self._btn_disconnect.isEnabled():
-            self._btn_submit_apply.setEnabled(True)
         self._apply_status_lbl.setText(f"❌ {msg}")
         self._apply_status_lbl.setStyleSheet(f"color:{_ERROR};font-size:12px;")
         self._resp_view.appendPlainText(f"\n❌ LỖI: {msg}\n")
         self._statusbar.showMessage(f"Lỗi: {msg}")
+
+    def _clear_log(self) -> None:
+        self._req_view.clear()
+        self._resp_view.clear()
+        self._tabs.setTabText(5, "📡 TCP Log")
+        self._statusbar.showMessage("Đã xóa log.")
 
     @Slot(str)
     def _on_req_log(self, text: str) -> None:
@@ -1026,11 +1029,31 @@ class DemoWindow(QWidget):
     # ── Cleanup ───────────────────────────────────────────────────────────
 
     def closeEvent(self, event) -> None:
-        if self._token:
-            self._sig_logout.emit(self._token)
-        self._sig_disconnect.emit()
-        self._thread.quit()
-        self._thread.wait(2000)
+        if getattr(self, "_thread", None) is not None:
+            if getattr(self, "_worker", None) is not None:
+                try:
+                    self._worker.connected.disconnect()
+                    self._worker.disconnected.disconnect()
+                    self._worker.error_occurred.disconnect()
+                    self._worker.request_logged.disconnect()
+                    self._worker.response_logged.disconnect()
+                    self._worker.login_ok.disconnect()
+                    self._worker.logout_ok.disconnect()
+                    self._worker.jobs_received.disconnect()
+                    self._worker.job_detail_received.disconnect()
+                    self._worker.apply_ok.disconnect()
+                    self._worker.my_apps_received.disconnect()
+                    self._worker.company_apps_received.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+            self._thread.quit()
+            self._thread.wait(2000)
+            if self._thread.isRunning():
+                self._thread.terminate()
+                self._thread.wait(2000)
+            if getattr(self, "_worker", None) is not None:
+                self._worker.deleteLater()
+            self._thread.deleteLater()
         super().closeEvent(event)
 
 

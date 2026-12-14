@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import sys
+import gc
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -20,6 +21,7 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 import pytest
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication, QFrame, QScrollArea, QSplitter
 
 
@@ -29,6 +31,17 @@ def qt_app():
         ["test", "-platform", "offscreen"]
     )
     yield app
+    for widget in list(app.topLevelWidgets()):
+        animation = getattr(widget, "_anim", None)
+        if animation is not None:
+            animation.stop()
+        widget.close()
+        widget.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
+    gc.collect()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    app.processEvents()
 
 
 # ══════════════════════════════════════════════════════════════════════════════
