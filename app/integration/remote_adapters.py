@@ -163,7 +163,7 @@ class RemoteProfileAdapter(RemoteSessionAdapter):
             return RemoteProfileResult(False, error, status="db_error")
         raw = (data or {}).get("profile")
         if raw is None:
-            return RemoteProfileResult(True, "Chưa có hồ sơ.", None, "not_found")
+            return RemoteProfileResult(False, "Chưa có hồ sơ.", None, "not_found")
         role = DesktopTcpSession.instance().get_user().get("role")
         try:
             if role == "candidate":
@@ -214,7 +214,7 @@ class RemoteProfileAdapter(RemoteSessionAdapter):
                     email=str(DesktopTcpSession.instance().get_user().get("email") or ""),
                 )
         except Exception as exc:
-            return RemoteProfileResult(False, f"Không thể ánh xạ hồ sơ: {exc}", None)
+            return RemoteProfileResult(False, f"Không thể ánh xạ hồ sơ: {exc}", None, "db_error")
         return RemoteProfileResult(True, "Đã tải hồ sơ.", profile)
 
     def create_profile(self, *args, **kwargs):
@@ -343,7 +343,7 @@ class RemoteCompanyRecruitmentAdapter(CompanyRecruitmentAdapter, RemoteSessionAd
             return ListResult(False, message=error)
         experts = []
         for row in (data or {}).get("contracts", []):
-            if str(row.get("status") or "") in ("active", "pending"):
+            if str(row.get("status") or "") in ("active", "pending_expert"):
                 experts.append(
                     QuestionAuthor(
                         id=int(row["expert_id"]),
