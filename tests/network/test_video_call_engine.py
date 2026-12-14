@@ -285,6 +285,86 @@ class TestVideoCallEngine:
         engine.toggle_camera(True)
         engine.toggle_camera(False)
 
+    def test_native_microphone_read_device_avoids_virtual_write_data(self, monkeypatch):
+        from client.video import video_call as module
+
+        class SignalStub:
+            def __init__(self):
+                self.callback = None
+
+            def connect(self, callback):
+                self.callback = callback
+
+            def disconnect(self, callback):
+                assert self.callback == callback
+                self.callback = None
+
+        class NativeDevice:
+            def __init__(self):
+                self.readyRead = SignalStub()
+                self.pending = b""
+
+            def readAll(self):
+                data, self.pending = self.pending, b""
+                return data
+
+        device = NativeDevice()
+        started, stopped, packets = [], [], []
+
+        class Source:
+            def __init__(self, *args):
+                pass
+
+            def start(self, *args):
+                assert args == ()  # native read mode, not Python QIODevice
+                started.append(True)
+                return device
+
+            def stop(self):
+                assert device.readyRead.callback is None
+                stopped.append(True)
+
+            def deleteLater(self):
+                pass
+
+        class Mic:
+            def description(self):
+                return "Test mic"
+
+        class Devices:
+            @staticmethod
+            def audioInputs():
+                return [Mic()]
+
+        monkeypatch.setattr(module, "QMediaDevices", Devices)
+        monkeypatch.setattr(module, "QAudioSource", Source)
+        monkeypatch.setattr(module, "_send_packet", lambda sock, addr, payload: packets.append(payload))
+
+        engine = module.VideoCallEngine(17011, 17012)
+        engine._running = True
+        engine._audio_send_sock = object()
+        engine.set_peer("127.0.0.1", 17013, 17014)
+        engine._start_audio_input()
+        assert started == [True]
+        assert engine.has_microphone
+        device.pending = b"a" * (AUDIO_CHUNK_BYTES // 2)
+        device.readyRead.callback()
+        assert packets == []
+        device.pending = b"b" * (AUDIO_CHUNK_BYTES // 2)
+        device.readyRead.callback()
+        assert packets == [b"a" * (AUDIO_CHUNK_BYTES // 2) + b"b" * (AUDIO_CHUNK_BYTES // 2)]
+        engine._stop_audio_input()
+        assert stopped == [True]
+        assert not engine.has_microphone
+
+    def test_pcm_accumulator_accepts_explicit_length(self):
+        dev = _AudioInputDevice()
+        received = []
+        dev.chunk_ready.connect(received.append)
+        payload = b"x" * AUDIO_CHUNK_BYTES + b"extra"
+        assert dev.writeData(payload, AUDIO_CHUNK_BYTES) == AUDIO_CHUNK_BYTES
+        assert received == [b"x" * AUDIO_CHUNK_BYTES]
+
     def test_stop_before_start_does_not_crash(self):
         from client.video.video_call import VideoCallEngine
         engine = VideoCallEngine(video_port=17009, audio_port=17010)
