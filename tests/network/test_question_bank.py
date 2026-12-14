@@ -34,6 +34,10 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
                 data, error = handlers.handle_update_interview_status(payload, connection=conn)
             elif action == "LIST_MY_INTERVIEWS":
                 data, error = handlers.handle_list_my_interviews(payload, connection=conn)
+            elif action == "INTERVIEW_DETAIL":
+                data, error = handlers.handle_interview_detail(payload, connection=conn)
+            elif action == "SUBMIT_INTERVIEW_EVALUATION":
+                data, error = handlers.handle_submit_interview_evaluation(payload, connection=conn)
             elif action == "JOIN_CALL":
                 data, error = handlers.handle_join_call(payload, connection=conn)
             elif action == "LEAVE_CALL":
@@ -95,6 +99,12 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
             call(actor, "LEAVE_CALL", interview_id=interview)
         call("company", "UPDATE_INTERVIEW_STATUS", interview_id=interview, status="in_progress")
         call("company", "UPDATE_INTERVIEW_STATUS", interview_id=interview, status="completed")
+        evaluation = dict(interview_id=interview, technical_score=5, communication_score=4,
+                          problem_solving_score=5, overall_rating=5, feedback="Good")
+        call("other", "SUBMIT_INTERVIEW_EVALUATION", True, **evaluation)
+        call("expert", "SUBMIT_INTERVIEW_EVALUATION", **evaluation)
+        assert call("company", "INTERVIEW_DETAIL", interview_id=interview)["evaluations"][0]["feedback"] == "Good"
+        assert not call("candidate", "INTERVIEW_DETAIL", interview_id=interview)["evaluations"]
         call("company", "MARKETPLACE_DECIDE_AFTER_INTERVIEW", application_id=app_id, decision="offered", note="Pass")
         call("candidate", "MARKETPLACE_RESPOND_OFFER", application_id=app_id, accepted=True)
         call("candidate", "MARKETPLACE_RESPOND_OFFER", True, application_id=app_id, accepted=False)

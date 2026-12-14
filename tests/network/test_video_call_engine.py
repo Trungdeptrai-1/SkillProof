@@ -407,3 +407,40 @@ class TestSecurityNotes:
         """Gửi JPEG giả từ IP không phải peer — engine phải không crash.
         SKIP in subprocess/headless: requires Qt Multimedia GPU driver."""
         pytest.skip("Requires Qt Multimedia GPU driver — test manually on Windows")
+
+
+def test_group_audio_fanout_and_mixing_without_hardware(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from client.video.video_call import VideoCallEngine
+    app = QApplication.instance() or QApplication(["-platform", "offscreen"])
+    receivers = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+    engine = VideoCallEngine(7001, 7002)
+    engine._running = True
+    engine._audio_send_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        for sock in receivers:
+            sock.bind(("127.0.0.1", 0))
+            sock.settimeout(1)
+        engine.set_peers([
+            {"host": "127.0.0.1", "video_port": port,
+             "audio_port": sock.getsockname()[1]}
+            for port, sock in zip((7003, 7005), receivers)
+        ])
+        chunk = struct.pack("<h", 1000) * (AUDIO_CHUNK_BYTES // 2)
+        engine._on_audio_chunk(chunk)
+        for sock in receivers:
+            packet, _ = sock.recvfrom(4096)
+            assert engine._untag(_unpack_packet(packet)) == (7001, chunk)
+        mixed = []
+        monkeypatch.setattr(engine, "_play_pcm", mixed.append)
+        for port in (7003, 7005):
+            engine._on_remote_audio(b"SPM1" + struct.pack("!I", port) + chunk)
+        engine._mix_audio()
+        assert mixed == [struct.pack("<h", 2000) * (AUDIO_CHUNK_BYTES // 2)]
+        engine.set_peers([])
+        assert not engine._group_audio
+    finally:
+        engine.stop()
+        for sock in receivers:
+            sock.close()
+

@@ -1099,6 +1099,12 @@ class RemoteInterviewAdapter(RemoteSessionAdapter):
             else WorkflowActionResult(True, (data or {}).get("message", ""))
         )
 
+    def list_interview_evaluations(self, interview_id):
+        data, error = self._send("INTERVIEW_DETAIL", {"interview_id": interview_id})
+        if error:
+            return RemoteResult(False, message=error)
+        return RemoteResult(True, data=(data or {}).get("evaluations", []))
+
     def save_evaluation(self, interview_id, notes, technical_score=3, communication_score=3, problem_solving_score=3, overall_rating=3):
         from client.views.extended_workflow_contracts import WorkflowActionResult
         data, error = self._send(

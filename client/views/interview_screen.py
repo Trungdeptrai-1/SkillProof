@@ -264,6 +264,11 @@ class InterviewScreen(QWidget):
         self._save_button.clicked.connect(self._save_evaluation)
         ev_lay.addWidget(self._save_button, 0, Qt.AlignmentFlag.AlignRight)
         detail_lay.addWidget(self._evaluation_section)
+        self._company_evaluations = QLabel("")
+        self._company_evaluations.setWordWrap(True)
+        self._company_evaluations.setTextFormat(Qt.TextFormat.PlainText)
+        self._company_evaluations.setVisible(self._role == "company")
+        detail_lay.addWidget(self._company_evaluations)
         detail_lay.addStretch()
 
         detail_scroll = QScrollArea()
@@ -351,6 +356,7 @@ class InterviewScreen(QWidget):
 
     def _show_interview(self, item: InterviewEntry | None) -> None:
         self._selected = item
+        self._company_evaluations.clear()
         if item is None:
             self._meeting_link.setText("Liên kết họp ngoài: chưa có dữ liệu.")
             self._evaluation_notes.clear()
@@ -368,6 +374,21 @@ class InterviewScreen(QWidget):
             self._meeting_link.setText(
                 f"Liên kết họp ngoài: {item.meeting_url or 'Chưa được cung cấp.'}"
             )
+        if self._role == "company" and callable(getattr(self._controller, "list_interview_evaluations", None)):
+            reply = self._controller.list_interview_evaluations(item.id)
+            if reply.success:
+                summaries = [
+                    f"{row.get('expert_name', 'Chuyên gia')} — Tổng thể: {row.get('overall_rating', '?')}/5"
+                    f" | Kỹ thuật: {row.get('technical_score', '?')}/5"
+                    f" | Giao tiếp: {row.get('communication_score', '?')}/5"
+                    f" | Giải quyết vấn đề: {row.get('problem_solving_score', '?')}/5"
+                    f"\n{row.get('feedback') or ''}"
+                    for row in reply.data
+                ]
+                self._company_evaluations.setText("Đánh giá của chuyên gia:\n" + "\n".join(summaries)
+                                                  if summaries else "Chưa có nhận xét phỏng vấn của chuyên gia.")
+            else:
+                self._company_evaluations.setText(reply.message)
         # Ghi chú đánh giá là dữ liệu nội bộ của expert: chỉ nạp vào UI
         # cho đúng role. Candidate và company không được nhận nội dung này,
         # kể cả khi widget đã bị ẩn.
