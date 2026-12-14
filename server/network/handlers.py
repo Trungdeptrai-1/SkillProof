@@ -594,11 +594,11 @@ def handle_profile_save(
     try:
         if session.role == "candidate":
             values = (
+                session.user_id,
                 str(payload.get("headline") or "").strip(),
                 str(payload.get("bio") or "").strip(),
                 str(payload.get("portfolio_url") or "").strip(),
                 payload.get("years_experience"),
-                session.user_id,
             )
             connection.execute(
                 """
@@ -614,15 +614,15 @@ def handle_profile_save(
             )
         elif session.role == "company":
             values = (
+                session.user_id,
                 str(payload.get("company_name") or "").strip(),
                 str(payload.get("industry") or "").strip(),
                 str(payload.get("website") or "").strip(),
                 str(payload.get("description") or "").strip(),
                 str(payload.get("tax_code") or "").strip(),
                 str(payload.get("address") or "").strip(),
-                session.user_id,
             )
-            if not values[0]:
+            if not values[1]:
                 return {}, "Tên doanh nghiệp không được để trống."
             connection.execute(
                 """
@@ -638,14 +638,14 @@ def handle_profile_save(
             )
         elif session.role == "expert":
             values = (
+                session.user_id,
                 str(payload.get("title") or "").strip(),
                 str(payload.get("bio") or "").strip(),
                 str(payload.get("specialization") or "").strip(),
                 payload.get("hourly_rate"),
                 str(payload.get("availability") or "available"),
-                session.user_id,
             )
-            if not values[0]:
+            if not values[1]:
                 return {}, "Chức danh chuyên gia không được để trống."
             connection.execute(
                 """
