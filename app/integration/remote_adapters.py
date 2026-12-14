@@ -363,14 +363,14 @@ class RemoteCompanyRecruitmentAdapter(CompanyRecruitmentAdapter, RemoteSessionAd
                 "title": title,
                 "description": description,
                 "duration_min": duration_minutes,
-                "total_points": 10 * len(questions),
+                "total_points": sum(q.points for q in questions),
                 "skill_id": skill_id,
             },
         )
         if error:
             return ActionResult(False, error)
         exam_id = int((data or {}).get("exam_id", 0))
-        for index, question in enumerate(questions):
+        for index, question in enumerate(sorted(questions, key=lambda q: {"multiple_choice": 0, "essay": 1, "coding": 2}[q.kind])):
             _, add_error = self._send(
                 "EXAM_ADD_QUESTION",
                 {
@@ -379,6 +379,10 @@ class RemoteCompanyRecruitmentAdapter(CompanyRecruitmentAdapter, RemoteSessionAd
                     "prompt": question.prompt,
                     "options": list(question.options),
                     "correct_option_index": question.correct_option_index,
+                    "question_type": question.kind,
+                    "points": question.points,
+                    "test_cases": [{"input": question.sample_input, "expected_output": question.sample_output, "is_hidden": False}] if question.kind == "coding" else [],
+                    "supported_languages": [question.language] if question.kind == "coding" else None,
                     "order_index": index,
                     "skill_id": skill_id,
                 },
@@ -480,6 +484,12 @@ class RemoteCandidateAssessmentAdapter(RemoteSessionAdapter):
                     for option in question.get("options", [])
                 ),
                 selected_option_id=question.get("selected_option_id"),
+                kind=question.get("question_type", "multiple_choice"),
+                points=float(question.get("points", 10)),
+                saved_answer=question.get("answer_code") if question.get("question_type") == "coding" else question.get("answer_text"),
+                saved_language=question.get("programming_language"),
+                supported_languages=tuple(question.get("supported_languages") or ()),
+                public_cases=tuple((str(c["input"]), str(c["expected_output"])) for c in question.get("public_cases", [])),
             )
             for question in raw.get("questions", [])
         )
@@ -501,6 +511,11 @@ class RemoteCandidateAssessmentAdapter(RemoteSessionAdapter):
                 "selected_option_id": selected_option_id,
             },
         )
+        return ActionResult(False, error) if error else ActionResult(True, (data or {}).get("message", ""))
+
+    def save_written_answer(self, invitation_id, question_id, answer, language=None):
+        from client.views.recruitment_contracts import ActionResult
+        data, error = self._send("EXAM_SAVE_WRITTEN", {"invitation_id": invitation_id, "question_id": question_id, "answer": answer, "programming_language": language})
         return ActionResult(False, error) if error else ActionResult(True, (data or {}).get("message", ""))
 
     def submit_exam(self, session_id):
@@ -911,6 +926,9 @@ class RemoteCandidateSpecializedAdapter(RemoteSessionAdapter):
 
 
 class RemoteManualGradingAdapter(RemoteSessionAdapter):
+    # Mixed exams publish automatically after the final manual grade.
+    can_release = False
+
     def list_submissions_for_grading(self):
         from client.views.extended_workflow_contracts import (
             PendingGradingSubmission,
@@ -1149,3 +1167,4 @@ def create_remote_supplementary_controllers():
         RemoteInterviewAdapter(),
         RemoteCertificateAdapter(),
     )
+
