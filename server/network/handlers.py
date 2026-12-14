@@ -74,213 +74,6 @@ def handle_server_info(
 ) -> tuple[dict[str, Any], str | None]:
     """Trả thông tin cơ bản của server — không lộ thông tin nhạy cảm."""
     try:
-        if action == "MARKETPLACE_GET_DISCOVERABLE":
-            if session.role != "candidate":
-                return {}, "Chỉ ứng viên mới có trạng thái quyền riêng tư."
-            row = connection.execute(
-                "SELECT is_discoverable FROM candidate_profiles WHERE user_id=?",
-                (session.user_id,),
-            ).fetchone()
-            return {"discoverable": bool(row["is_discoverable"]) if row is not None else False}, None
-        if action == "MARKETPLACE_SET_DISCOVERABLE":
-            if session.role != "candidate":
-                return {}, "Chỉ ứng viên mới thay đổi quyền riêng tư."
-            visible = payload.get("visible")
-            if not isinstance(visible, bool):
-                return {}, "visible phải là boolean."
-            connection.execute(
-                """
-                INSERT INTO candidate_profiles(user_id,headline,is_discoverable)
-                VALUES(?, '', ?)
-                ON CONFLICT(user_id) DO UPDATE SET is_discoverable=excluded.is_discoverable
-                """,
-                (session.user_id, 1 if visible else 0),
-            )
-            connection.commit()
-            return {"discoverable": visible, "message": "Đã cập nhật quyền riêng tư."}, None
-        if action == "MARKETPLACE_DISCOVER_CANDIDATES":
-            if session.role != "company":
-                return {}, "Chỉ doanh nghiệp mới tìm ứng viên."
-            search = str(payload.get("search") or "").strip()
-            sql = """
-                SELECT u.id,u.full_name,u.email,cp.headline,cp.bio,cp.portfolio_url,
-                       cp.years_experience,cp.is_discoverable
-                FROM users u
-                JOIN candidate_profiles cp ON cp.user_id=u.id
-                WHERE u.role='candidate' AND u.is_active=1
-            """
-            params: list[Any] = []
-            if search:
-                sql += " AND (u.full_name LIKE ? OR u.email LIKE ? OR cp.headline LIKE ?)"
-                pattern = f"%{search}%"
-                params.extend((pattern, pattern, pattern))
-            sql += " AND cp.is_discoverable=1 ORDER BY u.full_name"
-            rows = connection.execute(sql, tuple(params)).fetchall()
-            return {"candidates": _rows_to_list(rows)}, None
-        if action == "EXAM_OPEN":
-            if session.role != "candidate":
-                return {}, "Chỉ ứng viên mới mở bài thi."
-            invitation_id = payload.get("invitation_id")
-            if not isinstance(invitation_id, int) or isinstance(invitation_id, bool):
-                return {}, "invitation_id không hợp lệ."
-            invitation = connection.execute(
-                """
-                SELECT ri.*,ep.title,ep.duration_min
-                FROM recruitment_invitations ri
-                JOIN exam_papers ep ON ep.id=ri.exam_paper_id
-                WHERE ri.id=? AND ri.candidate_id=? AND ri.status!='cancelled'
-                """,
-                (invitation_id, session.user_id),
-            ).fetchone()
-            if invitation is None:
-                return {}, "Không tìm thấy lời mời bài thi thuộc ứng viên."
-            exam_session_id = invitation["exam_session_id"]
-            if exam_session_id is None:
-                cursor = connection.execute(
-                    """
-                    INSERT INTO exam_sessions(
-                        exam_paper_id,candidate_id,company_id,status,duration_min
-                    ) VALUES(?,?,?,?,?)
-                    """,
-                    (
-                        invitation["exam_paper_id"],
-                        session.user_id,
-                        invitation["company_id"],
-                        "in_progress",
-                        invitation["duration_min"],
-                    ),
-                )
-                exam_session_id = int(cursor.lastrowid)
-                connection.execute(
-                    "UPDATE recruitment_invitations SET exam_session_id=?,status='accepted' WHERE id=?",
-                    (exam_session_id, invitation_id),
-                )
-                connection.commit()
-            questions = connection.execute(
-                """
-                SELECT qb.id,qb.prompt,epq.points
-                FROM exam_paper_questions epq
-                JOIN question_bank qb ON qb.id=epq.question_id
-                WHERE epq.exam_paper_id=?
-                ORDER BY epq.id
-                """,
-                (invitation["exam_paper_id"],),
-            ).fetchall()
-            result_questions = []
-            for question in questions:
-                options = connection.execute(
-                    "SELECT id,content FROM question_options WHERE question_id=? ORDER BY id",
-                    (question["id"],),
-                ).fetchall()
-                saved = connection.execute(
-                    """
-                    SELECT selected_option_id FROM exam_answers
-                    WHERE exam_session_id=? AND question_id=?
-                    """,
-                    (exam_session_id, question["id"]),
-                ).fetchone()
-                result_questions.append({
-                    "id": question["id"],
-                    "prompt": question["prompt"],
-                    "options": [
-                        {"id": option["id"], "text": option["content"]}
-                        for option in options
-                    ],
-                    "selected_option_id": saved["selected_option_id"] if saved is not None else None,
-                })
-            return {
-                "exam": {
-                    "invitation_id": invitation_id,
-                    "title": invitation["title"],
-                    "duration_minutes": invitation["duration_min"],
-                    "questions": result_questions,
-                }
-            }, None
-        if action == "EXAM_SAVE_ANSWER":
-            if session.role != "candidate":
-                return {}, "Chỉ ứng viên mới lưu đáp án."
-            session_id = payload.get("session_id")
-            question_id = payload.get("question_id")
-            option_id = payload.get("selected_option_id")
-            if not all(isinstance(value, int) and not isinstance(value, bool) and value > 0
-                       for value in (session_id, question_id, option_id)):
-                return {}, "Mã phiên, câu hỏi và đáp án không hợp lệ."
-            owned = connection.execute(
-                "SELECT id FROM exam_sessions WHERE id=? AND candidate_id=? AND status='in_progress'",
-                (session_id, session.user_id),
-            ).fetchone()
-            if owned is None:
-                return {}, "Phiên thi không thuộc ứng viên hoặc đã kết thúc."
-            option_owned = connection.execute(
-                """
-                SELECT 1 FROM question_options qo
-                JOIN exam_paper_questions epq ON epq.question_id=qo.question_id
-                JOIN exam_sessions es ON es.exam_paper_id=epq.exam_paper_id
-                WHERE es.id=? AND qo.question_id=? AND qo.id=?
-                """,
-                (session_id, question_id, option_id),
-            ).fetchone()
-            if option_owned is None:
-                return {}, "Đáp án không thuộc câu hỏi của phiên thi."
-            connection.execute(
-                """
-                INSERT INTO exam_answers(exam_session_id,question_id,selected_option_id)
-                VALUES(?,?,?)
-                ON CONFLICT(exam_session_id,question_id) DO UPDATE SET
-                    selected_option_id=excluded.selected_option_id,
-                    updated_at=datetime('now','localtime')
-                """,
-                (session_id, question_id, option_id),
-            )
-            connection.commit()
-            return {"message": "Đã lưu đáp án."}, None
-        if action == "EXAM_SUBMIT":
-            if session.role != "candidate":
-                return {}, "Chỉ ứng viên mới nộp bài."
-            session_id = payload.get("session_id")
-            if not isinstance(session_id, int) or isinstance(session_id, bool):
-                return {}, "session_id không hợp lệ."
-            owned = connection.execute(
-                "SELECT id FROM exam_sessions WHERE id=? AND candidate_id=? AND status='in_progress'",
-                (session_id, session.user_id),
-            ).fetchone()
-            if owned is None:
-                return {}, "Phiên thi không thuộc ứng viên hoặc đã kết thúc."
-            connection.execute(
-                "UPDATE exam_sessions SET status='submitted',submitted_at=datetime('now','localtime') WHERE id=?",
-                (session_id,),
-            )
-            connection.commit()
-            return {"message": "Đã nộp bài.", "session_id": session_id}, None
-        if action == "EXAM_RESULT":
-            if session.role != "candidate":
-                return {}, "Chỉ ứng viên mới xem kết quả của mình."
-            session_id = payload.get("session_id")
-            if not isinstance(session_id, int) or isinstance(session_id, bool):
-                return {}, "session_id không hợp lệ."
-            row = connection.execute(
-                """
-                SELECT es.id,es.status,es.score,es.total_points,
-                       es.submitted_at,es.released_at
-                FROM exam_sessions es
-                WHERE es.id=? AND es.candidate_id=?
-                """,
-                (session_id, session.user_id),
-            ).fetchone()
-            if row is None:
-                return {}, "Không tìm thấy kết quả thuộc ứng viên."
-            if row["status"] not in ("released", "completed"):
-                return {"result": {"session_id": session_id, "status": row["status"], "released": False}}, None
-            return {
-                "result": {
-                    "session_id": session_id,
-                    "status": row["status"],
-                    "released": True,
-                    "score": row["score"],
-                    "max_score": row["total_points"],
-                    "submitted_at": row["submitted_at"],
-                }
-            }, None
         from app.utils.constants import APP_NAME, APP_VERSION
     except Exception:
         APP_NAME = "SkillProof"
@@ -1497,6 +1290,49 @@ def handle_marketplace_action(
     if session is None:
         return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
     try:
+        if action == "MARKETPLACE_GET_DISCOVERABLE":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới có trạng thái quyền riêng tư."
+            row = connection.execute(
+                "SELECT is_discoverable FROM candidate_profiles WHERE user_id=?",
+                (session.user_id,),
+            ).fetchone()
+            return {"discoverable": bool(row["is_discoverable"]) if row is not None else False}, None
+        if action == "MARKETPLACE_SET_DISCOVERABLE":
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới thay đổi quyền riêng tư."
+            visible = payload.get("visible")
+            if not isinstance(visible, bool):
+                return {}, "visible phải là boolean."
+            connection.execute(
+                """
+                INSERT INTO candidate_profiles(user_id,headline,is_discoverable)
+                VALUES(?, '', ?)
+                ON CONFLICT(user_id) DO UPDATE SET is_discoverable=excluded.is_discoverable
+                """,
+                (session.user_id, 1 if visible else 0),
+            )
+            connection.commit()
+            return {"discoverable": visible, "message": "Đã cập nhật quyền riêng tư."}, None
+        if action == "MARKETPLACE_DISCOVER_CANDIDATES":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới tìm ứng viên."
+            search = str(payload.get("search") or "").strip()
+            sql = """
+                SELECT u.id,u.full_name,u.email,cp.headline,cp.bio,cp.portfolio_url,
+                       cp.years_experience,cp.is_discoverable
+                FROM users u
+                JOIN candidate_profiles cp ON cp.user_id=u.id
+                WHERE u.role='candidate' AND u.is_active=1 AND COALESCE(u.is_deleted,0)=0
+            """
+            params: list[Any] = []
+            if search:
+                sql += " AND (u.full_name LIKE ? OR u.email LIKE ? OR cp.headline LIKE ?)"
+                pattern = f"%{search}%"
+                params.extend((pattern, pattern, pattern))
+            sql += " AND cp.is_discoverable=1 ORDER BY u.full_name"
+            rows = connection.execute(sql, tuple(params)).fetchall()
+            return {"candidates": _rows_to_list(rows)}, None
         if action == "MARKETPLACE_BROWSE_JOBS":
             if session.role != "candidate":
                 return {}, "Chức năng này chỉ dành cho ứng viên."
@@ -2999,7 +2835,7 @@ def _dispatch_unlocked(
         return handle_admin_action(action_upper, payload, connection=connection)
     if action_upper in ("SKILL_LIST",) or action_upper.startswith("POSITION_") or action_upper.startswith("MARKETPLACE_BROWSE"):
         return handle_recruitment_action(action_upper, payload, connection=connection)
-    if action_upper.startswith("MARKETPLACE_"):
+    if action_upper.startswith(("MARKETPLACE_", "DIRECT_INVITE_")):
         return handle_marketplace_action(action_upper, payload, connection=connection)
     if action_upper.startswith("EXAM_"):
         return handle_exam_action(action_upper, payload, connection=connection)
