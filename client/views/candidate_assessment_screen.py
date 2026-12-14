@@ -65,6 +65,7 @@ class CandidateAssessmentScreen(QWidget):
         self._submitted_invitation_ids: set[int] = set()
         self._submission_in_progress = False
         self._submitted = False
+        self._result_invitation_id: int | None = None
         self._rendering_question = False
         self._option_buttons: dict[int, QRadioButton] = {}
         self._setup_ui()
@@ -127,6 +128,7 @@ class CandidateAssessmentScreen(QWidget):
         self._tabs.addTab(self._invitations_tab, "Lời mời")
         self._tabs.addTab(self._exam_tab, "Làm bài")
         self._tabs.addTab(self._result_tab, "Kết quả")
+        self._tabs.tabBarClicked.connect(self._refresh_result_tab_clicked)
         layout.addWidget(self._tabs, stretch=1)
 
     def _build_invitations_tab(self) -> QWidget:
@@ -267,6 +269,15 @@ class CandidateAssessmentScreen(QWidget):
         tab = QWidget()
         layout = QVBoxLayout(tab)
         layout.setSpacing(14)
+
+        controls = QHBoxLayout()
+        controls.addStretch()
+        self._result_refresh = QPushButton("Tải lại kết quả")
+        self._result_refresh.setStyleSheet(secondary_button_style(font_size=12))
+        self._result_refresh.clicked.connect(self._refresh_result)
+        self._result_refresh.setEnabled(self._controller is not None)
+        controls.addWidget(self._result_refresh)
+        layout.addLayout(controls)
 
         # Card kết quả
         result_card = QFrame()
@@ -704,9 +715,36 @@ class CandidateAssessmentScreen(QWidget):
             return
         self._load_result(invitation.id)
 
+    def _refresh_result_tab_clicked(self, index: int) -> None:
+        if self._tabs.widget(index) is self._result_tab:
+            if self._tabs.currentWidget() is self._invitations_tab:
+                selected = self._selected_invitation()
+                if selected is not None and selected.status == "completed":
+                    self._load_result(selected.id)
+                    return
+            self._refresh_result()
+
+    def _refresh_result(self) -> None:
+        invitation_id = self._result_invitation_id
+        if invitation_id is None:
+            invitation = self._selected_invitation()
+            if invitation is not None and (
+                invitation.status == "completed" or invitation.id in self._submitted_invitation_ids
+            ):
+                invitation_id = invitation.id
+            else:
+                completed = [item for item in self._invitations if item.status == "completed"]
+                if len(completed) == 1:
+                    invitation_id = completed[0].id
+        if invitation_id is None:
+            self._status.set_status("Chọn bài đã hoàn thành trong tab Lời mời để xem kết quả.", "info")
+            return
+        self._load_result(invitation_id)
+
     def _load_result(self, invitation_id: int) -> None:
         if self._controller is None:
             return
+        self._result_invitation_id = invitation_id
         self._status.set_status("Đang tải kết quả...", "loading")
         response = self._controller.get_result(invitation_id)
         if not response.success or response.result is None:
@@ -723,6 +761,7 @@ class CandidateAssessmentScreen(QWidget):
         self._tabs.setCurrentWidget(self._result_tab)
 
     def _display_result(self, result: CandidateResult) -> None:
+        self._result_invitation_id = result.invitation_id
         invitation = next(
             (item for item in self._invitations if item.id == result.invitation_id),
             self._active_invitation,
@@ -731,13 +770,14 @@ class CandidateAssessmentScreen(QWidget):
             invitation.assessment_title if invitation else "Kết quả bài thi"
         )
         if result.score is None:
-            score_text = "Chưa có điểm"
+            score_text = "Chưa công bố điểm" if result.status == "completed" else "Chưa có điểm"
         elif result.max_score is None:
             score_text = f"Điểm: {result.score:g}"
         else:
             score_text = f"Điểm: {result.score:g} / {result.max_score:g}"
         self._result_score.setText(score_text)
-        self._result_status.setText(f"Trạng thái: {result.status}")
+        status_text = {"completed": "Đã nộp bài – chờ công bố", "released": "Đã công bố"}.get(result.status, result.status)
+        self._result_status.setText(f"Trạng thái: {status_text}")
         self._result_date.setText(
             f"Hoàn thành: {result.submitted_at}" if result.submitted_at else ""
         )
