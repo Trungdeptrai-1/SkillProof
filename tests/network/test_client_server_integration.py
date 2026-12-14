@@ -306,3 +306,82 @@ def test_login_screen_wrong_password_and_server_unavailable_reset_loading(live_t
     screen.close()
     session.disconnect()
     session.configure(previous_host, previous_port)
+
+
+def test_real_marketplace_screens_load_direct_invitations(live_tcp_server, monkeypatch):
+    """A real TCP response must reach the UI as rows, not dictionary keys."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+    from app.integration.remote_adapters import (
+        RemoteDirectInvitationAdapter, RemoteMarketplaceAdapter, RemoteSessionAdapter,
+    )
+    from app.utils.helpers import hash_password
+    from client.views.marketplace_screen import MarketplaceScreen
+
+    app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
+    server, port = live_tcp_server
+    conn = server._db_conn
+    conn.execute(
+        """INSERT INTO users(username,email,password,full_name,role,is_active,is_deleted)
+           VALUES(?,?,?,?,'company',1,0)""",
+        ("market_ui_company", "market.ui.company@test.local", hash_password("StrongPass1"), "Marketplace UI Company"),
+    )
+    conn.commit()
+    company = TCPClient("127.0.0.1", port, timeout=3)
+    candidate = TCPClient("127.0.0.1", port, timeout=3)
+    company.connect()
+    candidate.connect()
+    screens = []
+    try:
+        assert candidate.send("REGISTER", {
+            "full_name": "Marketplace UI Candidate", "email": "market.ui.candidate@test.local",
+            "password": "StrongPass1", "confirm_password": "StrongPass1",
+        }).success
+        candidate_login = candidate.send("LOGIN", {"email": "market.ui.candidate@test.local", "password": "StrongPass1"})
+        company_login = company.send("LOGIN", {"email": "market.ui.company@test.local", "password": "StrongPass1"})
+        assert candidate_login.success and company_login.success
+        candidate_token = candidate_login.data["session_token"]
+        company_token = company_login.data["session_token"]
+        candidate_id = candidate_login.data["user"]["user_id"]
+        position = company.send("POSITION_CREATE", {
+            "session_token": company_token, "title": "Marketplace UI Java", "description": "Backend",
+            "requirements": "Java", "location": "Da Nang", "status": "published",
+        })
+        assert position.success
+        assert candidate.send("MARKETPLACE_SET_DISCOVERABLE", {"session_token": candidate_token, "visible": True}).success
+        invitation = company.send("DIRECT_INVITE_SEND", {
+            "session_token": company_token, "job_id": position.data["position_id"],
+            "candidate_id": candidate_id, "message": "Welcome",
+        })
+        assert invitation.success, invitation.error
+
+        # Use actual TCP clients and tokens, not fabricated controller results.
+        for role, client, token in (
+            ("candidate", candidate, candidate_token), ("company", company, company_token),
+        ):
+            def transport(self, action, payload=None):
+                response = client.send(action, {**(payload or {}), "session_token": token})
+                return (response.data, None) if response.success else (None, response.error)
+
+            monkeypatch.setattr(RemoteSessionAdapter, "_send", transport)
+            screen = MarketplaceScreen(
+                role, controller=RemoteMarketplaceAdapter(),
+                invitation_controller=RemoteDirectInvitationAdapter(),
+            )
+            screens.append(screen)
+            if role == "candidate":
+                assert screen.received_table.rowCount() == 1
+                assert screen.received_table.item(0, 1).text() == "Marketplace UI Java"
+                assert screen.visibility.isChecked()
+            else:
+                assert screen.sent_table.rowCount() == 1
+                assert screen.positions.count() == 1
+                assert screen.positions.currentText() == "Marketplace UI Java"
+    finally:
+        for screen in screens:
+            screen.close()
+            screen.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+        candidate.disconnect()
+        company.disconnect()
