@@ -96,7 +96,7 @@ ROLE_CONFIG: dict[str, dict] = {
             ("01", "Hồ sơ chuyên gia",      "Cập nhật thông tin chuyên môn"),
             ("02", "Hợp đồng của tôi",       "Xem và xử lý lời mời hợp tác"),
             ("03", "Nhiệm vụ của tôi",       "Theo dõi nhiệm vụ được giao"),
-            ("04", "Thống kê chuyên môn",    "Chưa có báo cáo kết nối Controller"),
+            ("04", "Ngân hàng câu hỏi", "Soạn và công bố câu hỏi theo kỹ năng"),
             ("05", "Chấm bài tự luận/Coding", "Chấm thủ công khi backend hỗ trợ"),
             ("06", "Lịch phỏng vấn",          "Lịch và ghi chú đánh giá"),
             ("07", "Chứng chỉ",               "Cấp hoặc xác minh theo quyền Controller"),
@@ -108,6 +108,7 @@ ROLE_CONFIG: dict[str, dict] = {
 EXTENDED_WORKFLOW_ROUTES = {
     "Bài tự luận & Coding": "candidate_specialized",
     "Giám sát phiên thi": "exam_monitor",
+    "Ngân hàng câu hỏi": "question_bank",
     "Chấm bài tự luận/Coding": "manual_grading",
     "Phỏng vấn": "interviews",
     "Lịch phỏng vấn": "interviews",
@@ -259,7 +260,7 @@ class _Sidebar(QWidget):
                     ]),
                 ],
                 "expert": [
-                    ("CHUYÊN MÔN", ["Hồ sơ chuyên gia",
+                    ("CHUYÊN MÔN", ["Hồ sơ chuyên gia", "Ngân hàng câu hỏi",
                                      "Chấm bài tự luận/Coding", "Lịch phỏng vấn"]),
                     ("HỢP TÁC", ["Hợp đồng của tôi", "Nhiệm vụ của tôi", "Chứng chỉ"]),
                 ],
@@ -635,6 +636,7 @@ class _ContentArea(QWidget):
             },
             "expert": {
                 "Hồ sơ chuyên gia",
+                "Ngân hàng câu hỏi",
                 "Hợp đồng của tôi",
                 "Nhiệm vụ của tôi",
                 "Chấm bài tự luận/Coding",
@@ -755,6 +757,7 @@ class _ContentArea(QWidget):
             processes = [
                 ("01", "Hồ sơ chuyên gia",
                  "Cập nhật chuyên môn và trạng thái cộng tác.", "expert_profile"),
+                ("05", "Ngân hàng câu hỏi", "Soạn câu hỏi và thêm bộ mẫu.", "question_bank"),
                 ("02", "Chấm bài chuyên môn",
                  "Đánh giá bài tự luận và lập trình.", "grading"),
                 ("03", "Lịch phỏng vấn",
@@ -1076,6 +1079,7 @@ class DashboardScreen(QWidget):
             "applicants": self._handle_open_marketplace,
             "interviews": lambda: self._handle_open_extended_workflow("interviews"),
             "grading": lambda: self._handle_open_extended_workflow("manual_grading"),
+            "question_bank": lambda: self._handle_open_extended_workflow("question_bank"),
             "jobs": self._handle_open_marketplace,
             "candidate_profile": self._handle_open_candidate_profile,
             "candidate_assessment": self._handle_open_candidate_assessments,
@@ -1134,3 +1138,4 @@ class DashboardScreen(QWidget):
     def _handle_open_tcp_demo(self) -> None:
         if callable(self._on_open_tcp_demo_cb):
             self._on_open_tcp_demo_cb()
+
