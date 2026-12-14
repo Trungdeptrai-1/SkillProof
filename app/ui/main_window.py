@@ -299,6 +299,8 @@ class MainWindow(QMainWindow):
                 setattr(self, attribute, None)
 
     def _discard_extended_screens(self) -> None:
+        if self._interview_screen is not None:
+            self._interview_screen.cleanup_video_call()
         for attribute in (
             "_candidate_special_assessments",
             "_grading_screen",
@@ -476,6 +478,8 @@ class MainWindow(QMainWindow):
             self._interview_screen = InterviewScreen(
                 role=role,
                 controller=self._interview_controller,
+                tcp_client=tcp,
+                session_token=tcp.get_token(),
             )
             self._interview_screen.on_back = self._on_extended_workflow_back
             self._stack.addWidget(self._interview_screen)
@@ -793,6 +797,8 @@ class MainWindow(QMainWindow):
     # ── Đóng ứng dụng ────────────────────────────────────────────────────────
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if self._interview_screen is not None:
+            self._interview_screen.cleanup_video_call()
         if self._tcp_demo is not None:
             self._tcp_demo.cleanup()
         # Đóng TCP session nếu đang kết nối
