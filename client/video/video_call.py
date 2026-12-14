@@ -56,6 +56,7 @@ from PySide6.QtMultimedia import (
     QMediaCaptureSession,
     QMediaDevices,
     QVideoSink,
+    QVideoFrame,
 )
 
 logger = logging.getLogger(__name__)
@@ -123,7 +124,6 @@ class _UdpReceiver(QObject):
     def start_recv(self) -> None:
         try:
             self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             # Increase recv buffer for video
             self._sock.setsockopt(
                 socket.SOL_SOCKET, socket.SO_RCVBUF, 2 * 1024 * 1024
@@ -206,6 +206,7 @@ class VideoCallEngine(QObject):
       error_occurred(str)        — thông báo lỗi
     """
 
+    local_frame_ready  = Signal(QImage)
     remote_frame_ready = Signal(QImage)
     remote_audio_ready = Signal(bytes)
     status_changed     = Signal(str)
@@ -351,7 +352,7 @@ class VideoCallEngine(QObject):
         self._camera.start()
         logger.info("Camera: %s", cameras[0].description())
 
-    @Slot()
+    @Slot(QVideoFrame)
     def _on_video_frame(self, frame) -> None:
         """Capture frame từ camera → JPEG → UDP → peer."""
         if not self._running or self._camera_muted:
@@ -375,6 +376,8 @@ class VideoCallEngine(QObject):
                 Qt_KeepAspectRatio,
                 Qt_SmoothTransformation,
             )
+
+        self.local_frame_ready.emit(img)
 
         # Encode to JPEG in memory
         ba = QByteArray()
