@@ -575,3 +575,32 @@ def test_remote_recruitment_exam_flow(fresh_db, tcp_login):
     assert after.success, after.message
     assert after.result.score == 10
     assert after.result.max_score == 10
+
+
+def test_candidate_refresh_result_after_company_release(qt_app):
+    controller = CandidateAssessmentMock()
+    controller.invitations = [
+        CandidateInvitation(41, "Company", "Python Developer", "Python Basics", 30, "completed")
+    ]
+    state = {"released": False}
+    def get_result(invitation_id):
+        return CandidateResultResponse(
+            True, CandidateResult(
+                invitation_id, 0 if state["released"] else None,
+                10 if state["released"] else None,
+                "released" if state["released"] else "completed"
+            ),
+        )
+    controller.get_result = get_result
+    screen = CandidateAssessmentScreen(controller)
+    try:
+        screen._invitations_table.selectRow(0)
+        screen._view_result_button.click()
+        assert screen._result_score.text() == "Chưa công bố điểm"
+        state["released"] = True
+        screen._result_refresh.click()
+        assert screen._result_score.text() == "Điểm: 0 / 10"
+        assert "Đã công bố" in screen._result_status.text()
+    finally:
+        screen.close()
+        screen.deleteLater()
