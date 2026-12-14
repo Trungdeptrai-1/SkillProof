@@ -619,173 +619,72 @@ def handle_manual_action(
     if session is None:
         return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
     try:
+        from server.models.recruitment_repository import RecruitmentRepository
+        repo = RecruitmentRepository(connection)
         if action == "MANUAL_LIST_ASSIGNMENTS":
             if session.role != "candidate":
                 return {}, "Chỉ ứng viên mới xem bài tự luận/Coding."
-            rows = connection.execute(
-                """
-                SELECT es.id,ep.title,ep.status,ep.duration_min,
-                       es.status AS session_status,
-                       COUNT(qb.id) AS question_count
-                FROM exam_sessions es
-                JOIN exam_papers ep ON ep.id=es.exam_paper_id
-                LEFT JOIN exam_paper_questions epq ON epq.exam_paper_id=ep.id
-                LEFT JOIN question_bank qb ON qb.id=epq.question_id
-                WHERE es.candidate_id=? AND qb.question_type IN ('essay','coding')
-                GROUP BY es.id ORDER BY es.id DESC
-                """,
-                (session.user_id,),
-            ).fetchall()
-            assignments = []
-            for row in rows:
-                session_status = str(row["session_status"] or "")
-                kind = "essay"
-                assignments.append({
-                    "id": row["id"],
-                    "title": row["title"],
-                    "kind": kind,
-                    "prompt": "Hoàn thành bài tự luận hoặc Coding được giao.",
-                    "status": "released" if session_status == "released" else "in_progress" if session_status in ("in_progress","submitted","grading") else session_status,
-                    "duration_minutes": row["duration_min"],
-                    "supported_languages": ["python3"],
-                })
-            return {"assignments": assignments}, None
-        if action == "MANUAL_SAVE_RESPONSE":
-            if session.role != "candidate":
-                return {}, "Chỉ ứng viên mới lưu bài tự luận/Coding."
-            session_id = payload.get("session_id")
-            question_id = payload.get("question_id")
-            answer_text = payload.get("answer_text")
-            answer_code = payload.get("answer_code")
-            language = payload.get("programming_language")
-            if not all(isinstance(value, int) and not isinstance(value, bool) for value in (session_id, question_id)):
-                return {}, "session_id hoặc question_id không hợp lệ."
-            owned = connection.execute(
-                "SELECT id FROM exam_sessions WHERE id=? AND candidate_id=? AND status='in_progress'",
-                (session_id, session.user_id),
-            ).fetchone()
-            if owned is None:
-                return {}, "Phiên bài làm không thuộc ứng viên hoặc đã kết thúc."
-            if answer_text is not None and not isinstance(answer_text, str):
-                return {}, "answer_text không hợp lệ."
-            if answer_code is not None and not isinstance(answer_code, str):
-                return {}, "answer_code không hợp lệ."
-            connection.execute(
-                """
-                INSERT INTO exam_answers(exam_session_id,question_id,answer_text,answer_code)
-                VALUES(?,?,?,?)
-                ON CONFLICT(exam_session_id,question_id) DO UPDATE SET
-                    answer_text=excluded.answer_text,answer_code=excluded.answer_code,
-                    graded_at=NULL
-                """,
-                (session_id, question_id, answer_text, answer_code),
-            )
-            connection.commit()
-            return {"message": "Đã lưu bài làm."}, None
-        if action == "MANUAL_SUBMIT":
-            if session.role != "candidate":
-                return {}, "Chỉ ứng viên mới nộp bài."
-            session_id = payload.get("session_id")
-            if not isinstance(session_id, int) or isinstance(session_id, bool):
-                return {}, "session_id không hợp lệ."
-            cursor = connection.execute(
-                "UPDATE exam_sessions SET status='submitted',submitted_at=datetime('now','localtime') WHERE id=? AND candidate_id=? AND status='in_progress'",
-                (session_id, session.user_id),
-            )
-            if cursor.rowcount == 0:
-                return {}, "Không thể nộp phiên bài làm."
-            connection.commit()
-            return {"message": "Đã nộp bài."}, None
-        if action == "MANUAL_RESULT":
-            if session.role != "candidate":
-                return {}, "Chỉ ứng viên mới xem kết quả."
-            session_id = payload.get("session_id")
-            row = connection.execute(
-                "SELECT * FROM exam_sessions WHERE id=? AND candidate_id=?",
-                (session_id, session.user_id),
-            ).fetchone()
-            if row is None:
-                return {}, "Không tìm thấy bài làm."
-            released = str(row["status"]) == "released"
-            return {
-                "result": {
-                    "released": released,
-                    "score": row["score"] if released else None,
-                    "max_score": row["total_points"] if released else None,
-                    "feedback": "",
-                }
-            }, None
-        if action == "MANUAL_LIST_GRADING":
+            # Mixed exams use the single invitation and editor in CandidateAssessmentScreen.
+            return {}, "Mở Lời mời và bài thi để làm đủ các phần."
+        if action in ("MANUAL_SAVE_RESPONSE", "MANUAL_SUBMIT", "MANUAL_RESULT"):
+            return {}, "Vui lòng mở Lời mời và bài thi để làm bài hoặc xem kết quả chung."
+        if action in ("MANUAL_LIST_GRADING", "MANUAL_SAVE_GRADE", "MANUAL_RELEASE"):
             if session.role not in ("company", "expert"):
-                return {}, "Chỉ Company/Expert mới chấm bài."
-            rows = connection.execute(
-                """
+                return {}, "Chỉ doanh nghiệp/chuyên gia mới được chấm bài."
+            sql = """
                 SELECT ea.id,ea.exam_session_id,ea.question_id,ea.answer_text,ea.answer_code,
-                       ea.score,ea.feedback,
-                       es.status,u.full_name,ep.title,qb.question_type,qb.title,qb.content,qb.points
+                       ea.score,ea.feedback,ea.programming_language,ea.max_score,ea.is_graded,
+                       rs.status,rs.company_id,u.full_name,ep.title AS exam_title,
+                       qb.question_type,qb.content
                 FROM exam_answers ea
                 JOIN exam_sessions es ON es.id=ea.exam_session_id
+                JOIN recruitment_submissions rs ON rs.exam_session_id=es.id
                 JOIN users u ON u.id=es.candidate_id
                 JOIN exam_papers ep ON ep.id=es.exam_paper_id
                 JOIN question_bank qb ON qb.id=ea.question_id
-                WHERE es.status IN ('submitted','grading','graded')
-                  AND (ep.created_by=? OR qb.expert_id=?)
-                ORDER BY ea.id DESC
-                """,
-                (session.user_id, session.user_id),
-            ).fetchall()
-            submissions = []
-            for row in rows:
-                kind = str(row["question_type"]) if row["question_type"] in ("essay","coding") else "essay"
-                submitted_answer = row["answer_code"] if row["answer_code"] is not None else row["answer_text"]
-                submissions.append({
-                    "id": row["id"],
-                    "candidate_name": row["full_name"],
-                    "assessment_title": row["title"],
-                    "kind": kind,
-                    "prompt": row["content"] or row["title"],
-                    "submitted_answer": submitted_answer or "",
-                    "status": "grading" if row["status"] == "submitted" else row["status"],
-                    "max_score": row["points"],
-                    "language": "",
-                    "feedback": row["feedback"] or "",
-                    "score": row["score"],
-                })
-            return {"submissions": submissions}, None
-        if action in ("MANUAL_SAVE_GRADE", "MANUAL_RELEASE"):
-            if session.role not in ("company", "expert"):
-                return {}, "Chỉ Company/Expert mới chấm hoặc công bố."
+                JOIN exam_paper_questions epq ON epq.exam_paper_id=ep.id AND epq.question_id=qb.id
+                WHERE es.status='completed' AND rs.status IN ('grading','graded')
+                  AND qb.question_type IN ('essay','coding')
+            """
+            if session.role == "company":
+                sql += " AND rs.company_id=? AND ep.created_by=rs.company_id"
+                params = [session.user_id]
+            else:
+                sql += """ AND qb.expert_id=? AND EXISTS (
+                    SELECT 1 FROM company_expert_contracts c
+                    WHERE c.company_id=rs.company_id AND c.expert_id=qb.expert_id AND c.status='active')"""
+                params = [session.user_id]
+            if action == "MANUAL_LIST_GRADING":
+                rows = connection.execute(sql + " ORDER BY ea.id", params).fetchall()
+                return {"submissions": [{
+                    "id": row["id"], "candidate_name": row["full_name"],
+                    "assessment_title": row["exam_title"], "kind": row["question_type"],
+                    "prompt": row["content"], "submitted_answer": (row["answer_code"] if row["question_type"] == "coding" else row["answer_text"]) or "",
+                    "status": "graded" if row["is_graded"] else "grading",
+                    "max_score": row["max_score"], "language": row["programming_language"] or "",
+                    "feedback": row["feedback"] or "", "score": row["score"],
+                } for row in rows]}, None
             answer_id = payload.get("submission_id")
             if not isinstance(answer_id, int) or isinstance(answer_id, bool):
-                return {}, "submission_id không hợp lệ."
+                return {}, "Mã bài nộp không hợp lệ."
+            row = connection.execute(sql + " AND ea.id=?", (*params, answer_id)).fetchone()
+            if row is None:
+                return {}, "Bài không thuộc quyền chấm hoặc đã công bố."
             if action == "MANUAL_SAVE_GRADE":
-                score = payload.get("score")
-                feedback = str(payload.get("feedback") or "").strip()
-                if not isinstance(score, (int,float)) or isinstance(score,bool):
-                    return {}, "Điểm không hợp lệ."
-                cursor = connection.execute(
-                    """
-                    UPDATE exam_answers SET score=?,feedback=?,is_graded=1,graded_by=?
-                    WHERE id=?
-                    """,
-                    (float(score), feedback, session.user_id, answer_id),
-                )
-                if cursor.rowcount == 0:
-                    return {}, "Không tìm thấy bài nộp."
-                connection.commit()
-                return {"message": "Đã lưu điểm và nhận xét."}, None
-            cursor = connection.execute(
-                """
-                UPDATE exam_sessions SET status='released',released_at=datetime('now','localtime')
-                WHERE id=(SELECT exam_session_id FROM exam_answers WHERE id=?)
-                  AND status='graded'
-                """,
-                (answer_id,),
-            )
-            if cursor.rowcount == 0:
-                return {}, "Chưa đủ điều kiện công bố kết quả."
-            connection.commit()
-            return {"message": "Đã công bố kết quả."}, None
+                try:
+                    graded = repo.grade_exam_answer(row["company_id"], session.user_id,
+                        row["exam_session_id"], row["question_id"], score=payload.get("score"),
+                        feedback=payload.get("feedback") or "")
+                except sqlite3.IntegrityError:
+                    return {}, "Điểm hoặc nhận xét không hợp lệ."
+                if not graded:
+                    return {}, "Không thể lưu điểm."
+                released = repo.release_submission_once(row["company_id"], row["exam_session_id"])
+                return {"message": "Đã tổng hợp và công bố kết quả." if released else "Đã lưu điểm. Chờ chấm các câu còn lại."}, None
+            if session.role != "company":
+                return {}, "Doanh nghiệp công bố kết quả sau khi chuyên gia chấm xong."
+            released = repo.release_submission_once(row["company_id"], row["exam_session_id"])
+            return ({"message": "Đã công bố kết quả."}, None) if released else ({}, "Chưa chấm xong toàn bộ bài thi.")
     except sqlite3.Error as exc:
         logger.error("%s: lỗi SQLite: %s", action, exc)
         return {}, "Lỗi cơ sở dữ liệu giám sát/bài làm."
@@ -1022,6 +921,25 @@ def handle_exam_action(
             )
             return ({"exam_id": result.exam["id"], "message": result.message}, None) if result.success else ({}, result.message)
         if action == "EXAM_ADD_QUESTION":
+            kind = payload.get("question_type", "multiple_choice")
+            points = payload.get("points", 10)
+            if kind not in ("multiple_choice", "essay", "coding") or not service._valid_points(points):
+                return {}, "Dạng câu hỏi hoặc điểm không hợp lệ."
+            if kind != "multiple_choice":
+                if session.role != "company":
+                    return {}, "Chỉ doanh nghiệp mới tạo bài thi."
+                exam_id, expert_id, prompt = (payload.get(k) for k in ("exam_id", "expert_id", "prompt"))
+                if not service._valid_id(exam_id) or not service._valid_id(expert_id) or not isinstance(prompt, str) or not prompt.strip():
+                    return {}, "Câu hỏi hoặc chuyên gia không hợp lệ."
+                try:
+                    question = repo.add_question(session.user_id, exam_id, title=prompt.strip(),
+                        content=prompt.strip(), difficulty="medium", points=float(points),
+                        expert_id=expert_id, question_type=kind,
+                        test_cases=payload.get("test_cases") or (),
+                        supported_languages=payload.get("supported_languages"))
+                except (sqlite3.IntegrityError, TypeError, ValueError):
+                    return {}, "Câu hỏi, dữ liệu Coding hoặc hợp đồng chuyên gia không hợp lệ."
+                return ({"question": question, "message": "Đã thêm câu hỏi."}, None) if question else ({}, "Không thể thêm câu hỏi vào đề đã công bố hoặc không thuộc doanh nghiệp.")
             options = payload.get("options")
             correct = payload.get("correct_option_index")
             if not isinstance(options, list) or not isinstance(correct, int) or isinstance(correct, bool) or not 0 <= correct < len(options):
@@ -1032,7 +950,7 @@ def handle_exam_action(
             result = service.add_question(
                 payload.get("exam_id"), prompt, prompt,
                 tuple(ExamOption(option, index == correct) for index, option in enumerate(options)),
-                expert_id=payload.get("expert_id"),
+                expert_id=payload.get("expert_id"), points=points,
             )
             return ({"question": result.question, "message": result.message}, None) if result.success else ({}, result.message)
         if action == "EXAM_PUBLISH":
@@ -1062,16 +980,24 @@ def handle_exam_action(
             if not result.success:
                 return {}, result.message
             exam = repo.get_candidate_invitation(invitation_id, session.user_id)
-            # Candidate payloads intentionally omit correct answers.
+            # Only project explicitly allowed fields, including the candidate’s own saved work.
+            saved_by_id = {q["id"]: q for q in repo.list_candidate_questions(session_id, session.user_id)}
             questions = [
                 {"id": q["id"], "prompt": q["content"], "selected_option_id": q.get("selected_option_id"),
-                 "options": [{"id": opt["id"], "text": opt["content"]} for opt in q["options"]]}
+                 "options": [{"id": opt["id"], "text": opt["content"]} for opt in q["options"]],
+                 "question_type": q.get("question_type", "multiple_choice"), "points": q.get("points", 10),
+                 "answer_text": saved_by_id[q["id"]].get("answer_text"), "answer_code": saved_by_id[q["id"]].get("answer_code"),
+                 "programming_language": q.get("programming_language"),
+                 "supported_languages": q.get("supported_languages", []),
+                 "public_cases": repo.list_public_coding_test_cases(session_id, session.user_id, q["id"]) or [] if q.get("question_type") == "coding" else []}
                 for q in result.questions
             ]
             return {"exam": {"invitation_id": invitation_id, "session_id": session_id,
                              "title": exam.get("exam_title") or exam.get("title") or "",
                              "duration_minutes": exam["duration_min"], "questions": questions}}, None
-        if action in ("EXAM_SAVE_ANSWER", "EXAM_SUBMIT", "EXAM_RESULT"):
+        if action in ("EXAM_SAVE_ANSWER", "EXAM_SAVE_WRITTEN", "EXAM_SUBMIT", "EXAM_RESULT"):
+            if session.role != "candidate":
+                return {}, "Chỉ ứng viên mới làm bài và xem kết quả."
             session_id = payload.get("session_id")
             if "invitation_id" in payload:
                 invitation_id = payload["invitation_id"]
@@ -1084,12 +1010,41 @@ def handle_exam_action(
             if action == "EXAM_SAVE_ANSWER":
                 result = service.save_answer(session_id, payload.get("question_id"), payload.get("selected_option_id"))
                 return ({"message": result.message}, None) if result.success else ({}, result.message)
+            if action == "EXAM_SAVE_WRITTEN":
+                question_id = payload.get("question_id")
+                answer = payload.get("answer")
+                if not service._valid_id(session_id) or not service._valid_id(question_id) or not isinstance(answer, str) or not answer.strip():
+                    return {}, "Câu trả lời không hợp lệ."
+                current = repo.get_candidate_session(session_id, session.user_id)
+                if not current or current["status"] != "in_progress" or service._time_limit_error(current):
+                    return {}, "Phiên thi đã kết thúc hoặc hết thời gian."
+                try:
+                    saved = repo.save_candidate_written_answer(session_id, session.user_id, question_id, answer,
+                        programming_language=payload.get("programming_language"))
+                except sqlite3.IntegrityError:
+                    return {}, "Dữ liệu câu trả lời không hợp lệ."
+                return ({"message": "Đã lưu bài làm."}, None) if saved else ({}, "Câu hỏi hoặc ngôn ngữ không hợp lệ.")
             if action == "EXAM_SUBMIT":
+                current = repo.get_candidate_session(session_id, session.user_id) if service._valid_id(session_id) else None
+                if current and current["status"] == "in_progress":
+                    questions = repo.list_candidate_questions(session_id, session.user_id)
+                    if any(q["question_type"] != "multiple_choice" for q in questions):
+                        if service._time_limit_error(current) == ExamResult.INVALID_EXAM_CONFIGURATION:
+                            return {}, "Cấu hình bài thi không hợp lệ."
+                        if not service._time_limit_error(current) and any(
+                            not (q.get("selected_option_id") if q["question_type"] == "multiple_choice" else (q.get("answer_code") or "").strip() if q["question_type"] == "coding" else (q.get("answer_text") or "").strip())
+                            for q in questions
+                        ):
+                            return {}, "Hãy lưu tất cả câu trả lời trước khi nộp bài."
+                        submission = repo.submit_exam_for_grading(session_id, session.user_id)
+                        return ({"message": "Đã nộp bài. Chờ chuyên gia chấm tự luận và Coding.", "session_id": session_id}, None) if submission else ({}, "Không thể nộp bài.")
                 result = service.submit_exam(session_id)
                 return ({"message": result.message, "session_id": session_id}, None) if result.success else ({}, result.message)
             result = service.get_result(session_id)
             if result.status == ExamResult.RESULT_NOT_RELEASED:
-                return {"result": {"session_id": session_id, "status": "completed", "released": False}}, None
+                submission = repo.get_candidate_submission(session_id, session.user_id)
+                status = submission["status"] if submission else "completed"
+                return {"result": {"session_id": session_id, "status": status, "released": False}}, None
             if not result.success:
                 return {}, result.message
             return {"result": {**result.result, "session_id": session_id, "status": "released", "released": True}}, None
@@ -2944,4 +2899,5 @@ def dispatch(
             bind_port=bind_port,
             connection=connection,
         )
+
 
