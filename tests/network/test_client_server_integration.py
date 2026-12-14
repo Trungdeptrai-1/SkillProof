@@ -196,25 +196,13 @@ def test_two_role_end_to_end_position_application_and_interview(live_tcp_server)
                 "duration_min": 60,
             },
         )
-        assert interview.success
-
-        candidate_interviews = candidate.send(
-            "LIST_MY_INTERVIEWS",
-            {"session_token": candidate_token},
-        )
-        assert candidate_interviews.success
-        assert len(candidate_interviews.data["interviews"]) >= 1
-
+        assert not interview.success
         decision = company.send(
             "MARKETPLACE_DECIDE_AFTER_INTERVIEW",
-            {
-                "session_token": company_token,
-                "application_id": application_id,
-                "decision": "offer",
-                "note": "Pass",
-            },
+            {"session_token": company_token, "application_id": application_id,
+             "decision": "offer", "note": "Cannot bypass assessment"},
         )
-        assert decision.success
+        assert not decision.success
     finally:
         company.disconnect()
         candidate.disconnect()
@@ -395,3 +383,4 @@ def test_real_marketplace_screens_load_direct_invitations(live_tcp_server, monke
         app.processEvents()
         candidate.disconnect()
         company.disconnect()
+

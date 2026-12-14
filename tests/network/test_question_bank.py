@@ -25,8 +25,21 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
         conn.commit()
 
         def call(actor, action, reject=False, **fields):
-            fn = handlers.handle_exam_action if action.startswith("EXAM_") else handlers.handle_manual_action
-            data, error = fn(action, {"session_token": tokens[actor], **fields}, connection=conn)
+            payload = {"session_token": tokens[actor], **fields}
+            if action.startswith("EXAM_"):
+                data, error = handlers.handle_exam_action(action, payload, connection=conn)
+            elif action.startswith("MARKETPLACE_"):
+                data, error = handlers.handle_marketplace_action(action, payload, connection=conn)
+            elif action == "UPDATE_INTERVIEW_STATUS":
+                data, error = handlers.handle_update_interview_status(payload, connection=conn)
+            elif action == "LIST_MY_INTERVIEWS":
+                data, error = handlers.handle_list_my_interviews(payload, connection=conn)
+            elif action == "JOIN_CALL":
+                data, error = handlers.handle_join_call(payload, connection=conn)
+            elif action == "LEAVE_CALL":
+                data, error = handlers.handle_leave_call(payload, connection=conn)
+            else:
+                data, error = handlers.handle_manual_action(action, payload, connection=conn)
             assert bool(error) == reject, (action, error, data)
             return data
 
@@ -44,7 +57,13 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
         exam = call("company", "EXAM_BANK_CREATE_PAPER", **args, question_ids=question_ids)["exam_id"]
         call("company", "EXAM_BANK_CREATE_PAPER", **args, question_ids=question_ids)
         assert conn.execute("SELECT COUNT(*) FROM question_bank WHERE skill_id=?", (skill,)).fetchone()[0] == 3
+        app_id = call("candidate", "MARKETPLACE_APPLY", job_id=job)["application_id"]
+        call("company", "MARKETPLACE_UPDATE_APPLICATION_STATUS", application_id=app_id, status="shortlisted")
+        schedule = dict(application_id=app_id, title="Group interview", scheduled_at="2027-01-03T10:00:00", duration_min=30, expert_ids=[ids["expert"]])
+        call("company", "MARKETPLACE_SCHEDULE_APPLICATION_INTERVIEW", True, **schedule)
         invitation = call("company", "EXAM_INVITE_CANDIDATE", job_posting_id=job, exam_id=exam, candidate_id=ids["candidate"])["invitation_id"]
+        assert conn.execute("SELECT status FROM job_applications WHERE id=?", (app_id,)).fetchone()[0] == "assessment"
+        call("company", "MARKETPLACE_SCHEDULE_APPLICATION_INTERVIEW", True, **schedule)
         mcq, essay, coding = call("candidate", "EXAM_OPEN", invitation_id=invitation)["exam"]["questions"]
         call("candidate", "EXAM_SAVE_ANSWER", invitation_id=invitation, question_id=mcq["id"], selected_option_id=mcq["options"][2]["id"])
         call("candidate", "EXAM_SAVE_WRITTEN", invitation_id=invitation, question_id=essay["id"], answer="List is mutable.")
@@ -58,7 +77,32 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
         result = call("candidate", "EXAM_RESULT", invitation_id=invitation)["result"]
         assert result["score"] == result["max_score"] == 10
         assert result["released"] is True
+        assert {r["kind"]: r["score"] for r in result["breakdown"]} == {"multiple_choice": 3, "essay": 3, "coding": 4}
+        # Historic clients left completed assessments in shortlisted. Reuse the exact result.
+        conn.execute("UPDATE job_applications SET status='shortlisted' WHERE id=?", (app_id,))
+        conn.commit()
+        call("company", "MARKETPLACE_SCHEDULE_APPLICATION_INTERVIEW", True, **{**schedule, "expert_ids": [ids["other"]]})
+        interview = call("company", "MARKETPLACE_SCHEDULE_APPLICATION_INTERVIEW", **schedule)["interview_id"]
+        assert [i["id"] for i in call("expert", "LIST_MY_INTERVIEWS")["interviews"]] == [interview]
+        assert not call("other", "LIST_MY_INTERVIEWS")["interviews"]
+        call("company", "MARKETPLACE_SCHEDULE_APPLICATION_INTERVIEW", True, **schedule)
+        call("company", "MARKETPLACE_DECIDE_AFTER_INTERVIEW", True, application_id=app_id, decision="offered")
+        for actor, port in (("company", 7001), ("candidate", 7003), ("expert", 7005)):
+            joined = call(actor, "JOIN_CALL", interview_id=interview, host="127.0.0.1", video_port=port, audio_port=port+1)
+        assert len(joined["peers"]) == 2
+        call("other", "JOIN_CALL", True, interview_id=interview, host="127.0.0.1", video_port=7007, audio_port=7008)
+        for actor in ("company", "candidate", "expert"):
+            call(actor, "LEAVE_CALL", interview_id=interview)
+        call("company", "UPDATE_INTERVIEW_STATUS", interview_id=interview, status="in_progress")
+        call("company", "UPDATE_INTERVIEW_STATUS", interview_id=interview, status="completed")
+        call("company", "MARKETPLACE_DECIDE_AFTER_INTERVIEW", application_id=app_id, decision="offered", note="Pass")
+        call("candidate", "MARKETPLACE_RESPOND_OFFER", application_id=app_id, accepted=True)
+        call("candidate", "MARKETPLACE_RESPOND_OFFER", True, application_id=app_id, accepted=False)
+        apps = call("candidate", "MARKETPLACE_MY_APPLICATIONS")["applications"]
+        assert apps[0]["offer_response"] == "accepted"
+        assert call("company", "MARKETPLACE_APPLICANTS", job_id=job)["applications"][0]["offer_response"] == "accepted"
     finally:
         for token in tokens.values():
             handlers._sessions.destroy_session(token)
         conn.close()
+

@@ -171,7 +171,7 @@ class InterviewScreen(QWidget):
         self._expert_id = QComboBox()
         self._expert_id.setToolTip("Chọn chuyên gia đã được phân công.")
         self._expert_id.addItem("Không chỉ định", 0)
-        if callable(getattr(self._controller, "list_scheduling_options", None)):
+        if self._role == "company" and callable(getattr(self._controller, "list_scheduling_options", None)):
             options = self._controller.list_scheduling_options()
             for candidate in options.candidates:
                 self._candidate_id.addItem(
@@ -331,7 +331,7 @@ class InterviewScreen(QWidget):
         for item in result.items:
             row = self._table.rowCount()
             self._table.insertRow(row)
-            values = (item.title, item.candidate_name, item.scheduled_at, item.status)
+            values = (item.title, item.candidate_name, item.scheduled_at, {"scheduled": "Đã lên lịch", "in_progress": "Đang diễn ra", "completed": "Hoàn thành", "cancelled": "Đã hủy", "no_show": "Vắng mặt"}.get(item.status, item.status))
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(value)
                 if column == 0:
@@ -594,3 +594,4 @@ class InterviewScreen(QWidget):
         self.cleanup_video_call()
         if self._on_back_cb is not None:
             self._on_back_cb()
+

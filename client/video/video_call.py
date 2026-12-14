@@ -38,6 +38,7 @@ Giới hạn:
 from __future__ import annotations
 
 import logging
+from collections import deque
 import socket
 import struct
 import threading
@@ -45,7 +46,7 @@ import time
 from typing import Any
 
 from PySide6.QtCore import (
-    QByteArray, QBuffer, QIODevice, QObject, QThread, Signal, Slot,
+    QByteArray, QBuffer, QIODevice, QObject, QThread, QTimer, Signal, Slot,
 )
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import (
@@ -212,6 +213,7 @@ class VideoCallEngine(QObject):
     local_frame_ready  = Signal(QImage)
     camera_error = Signal(str)
     remote_frame_ready = Signal(QImage)
+    participant_frame_ready = Signal(int, QImage)
     remote_audio_ready = Signal(bytes)
     status_changed     = Signal(str)
     error_occurred     = Signal(str)
@@ -231,6 +233,12 @@ class VideoCallEngine(QObject):
         self._peer_host  = peer_host
         self._peer_video = peer_video
         self._peer_audio = peer_audio
+        self._group_peers = {}
+        self._group_audio = {}
+        self._group_mode = False
+        self._mix_timer = QTimer(self)
+        self._mix_timer.setInterval(AUDIO_CHUNK_MS)
+        self._mix_timer.timeout.connect(self._mix_audio)
 
         self._running        = False
         self._camera_muted   = False
@@ -286,6 +294,8 @@ class VideoCallEngine(QObject):
         if not self._running:
             return
         self._running = False
+        self._mix_timer.stop()
+        self._group_audio.clear()
         logger.info("VideoCallEngine.stop")
 
         # Stop ingress first so no new media callbacks arrive during teardown.
@@ -358,6 +368,38 @@ class VideoCallEngine(QObject):
                 host, video_port, audio_port,
             )
 
+    def set_peers(self, peers) -> None:
+        """Each role has a distinct advertised video port (one expert per interview)."""
+        self._group_mode = True
+        self._group_peers = {
+            int(peer["video_port"]): (str(peer["host"]), int(peer["video_port"]), int(peer["audio_port"]))
+            for peer in peers if peer.get("host") and peer.get("video_port") and peer.get("audio_port")
+        }
+        self._group_audio = {
+            port: self._group_audio.get(port, deque(maxlen=6)) for port in self._group_peers
+        }
+        if self._running and self._group_peers:
+            if not self._mix_timer.isActive():
+                self._mix_timer.start()
+        else:
+            self._mix_timer.stop()
+
+    def _tag(self, payload: bytes) -> bytes:
+        return b"SPM1" + struct.pack("!I", self._video_port) + payload
+
+    def _untag(self, payload: bytes):
+        if len(payload) < 8 or payload[:4] != b"SPM1":
+            return None, payload
+        return struct.unpack("!I", payload[4:8])[0], payload[8:]
+
+    def _mix_audio(self) -> None:
+        chunks = [queue.popleft() for queue in self._group_audio.values() if queue]
+        if not chunks:
+            return
+        samples = [struct.unpack("<" + "h" * (len(chunk)//2), chunk) for chunk in chunks]
+        mixed = [max(-32768, min(32767, sum(values))) for values in zip(*samples)]
+        self._play_pcm(struct.pack("<" + "h" * len(mixed), *mixed))
+
     # ══════════════════════════════════════════════════════════════════════
     # Camera (video capture)
     # ══════════════════════════════════════════════════════════════════════
@@ -429,7 +471,11 @@ class VideoCallEngine(QObject):
             return
 
         jpeg = bytes(ba)
-        if jpeg and self._peer_host and self._peer_video and self._video_send_sock:
+        if jpeg and self._group_mode and self._video_send_sock:
+            if len(jpeg) + 8 + HEADER_SIZE <= 65507:
+                for host, video, _audio in self._group_peers.values():
+                    _send_packet(self._video_send_sock, (host, video), self._tag(jpeg))
+        elif jpeg and self._peer_host and self._peer_video and self._video_send_sock:
             _send_packet(
                 self._video_send_sock,
                 (self._peer_host, self._peer_video),
@@ -498,7 +544,10 @@ class VideoCallEngine(QObject):
         """PCM chunk ready → gửi đến peer."""
         if not self._running or self._mic_muted:
             return
-        if self._peer_host and self._peer_audio and self._audio_send_sock:
+        if self._group_mode and self._audio_send_sock:
+            for host, _video, audio in self._group_peers.values():
+                _send_packet(self._audio_send_sock, (host, audio), self._tag(pcm))
+        elif self._peer_host and self._peer_audio and self._audio_send_sock:
             _send_packet(
                 self._audio_send_sock,
                 (self._peer_host, self._peer_audio),
@@ -565,14 +614,24 @@ class VideoCallEngine(QObject):
     @Slot(bytes)
     def _on_remote_video(self, jpeg: bytes) -> None:
         """JPEG bytes từ peer → QImage → signal → UI render."""
+        port, jpeg = self._untag(jpeg)
+        if self._group_mode and port not in self._group_peers:
+            return
         img = QImage()
         if self._running and img.loadFromData(jpeg, "JPEG") and not img.isNull():
+            if port is not None:
+                self.participant_frame_ready.emit(port, img)
             self.remote_frame_ready.emit(img)
 
     @Slot(bytes)
     def _on_remote_audio(self, pcm: bytes) -> None:
         """PCM bytes từ peer → phát loa."""
-        self._play_pcm(pcm)
+        port, pcm = self._untag(pcm)
+        if self._group_mode:
+            if port in self._group_audio and len(pcm) == AUDIO_CHUNK_BYTES:
+                self._group_audio[port].append(pcm)
+        else:
+            self._play_pcm(pcm)
         self.remote_audio_ready.emit(pcm)
 
     # ══════════════════════════════════════════════════════════════════════
@@ -617,3 +676,4 @@ try:
 except ImportError:
     Qt_KeepAspectRatio      = 1   # fallback for unit tests without display
     Qt_SmoothTransformation = 1
+

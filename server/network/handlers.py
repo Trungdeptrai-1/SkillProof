@@ -963,7 +963,17 @@ def handle_exam_action(
             result = service.invite_candidate(
                 payload.get("job_posting_id"), payload.get("exam_id"), payload.get("candidate_id"),
             )
-            return ({"invitation_id": result.invitation["id"], "message": result.message}, None) if result.success else ({}, result.message)
+            if not result.success:
+                return {}, result.message
+            # Both invitation entry points share the same application transition.
+            connection.execute(
+                """UPDATE job_applications SET status='assessment', updated_at=datetime('now','localtime')
+                   WHERE job_posting_id=? AND candidate_id=? AND status='shortlisted'
+                     AND EXISTS (SELECT 1 FROM job_postings jp WHERE jp.id=job_posting_id AND jp.company_id=?)""",
+                (payload.get("job_posting_id"), payload.get("candidate_id"), session.user_id),
+            )
+            connection.commit()
+            return {"invitation_id": result.invitation["id"], "message": result.message}, None
         if action == "EXAM_LIST_SUBMISSIONS":
             result = service.list_submissions(payload.get("exam_id"))
             return ({"submissions": result.submissions}, None) if result.success else ({}, result.message)
@@ -1050,7 +1060,13 @@ def handle_exam_action(
                 return {"result": {"session_id": session_id, "status": status, "released": False}}, None
             if not result.success:
                 return {}, result.message
-            return {"result": {**result.result, "session_id": session_id, "status": "released", "released": True}}, None
+            breakdown = connection.execute(
+                """SELECT qb.question_type AS kind, SUM(ea.score) AS score, SUM(ea.max_score) AS max_score
+                   FROM exam_answers ea JOIN question_bank qb ON qb.id=ea.question_id
+                   WHERE ea.exam_session_id=? GROUP BY qb.question_type""", (session_id,),
+            ).fetchall()
+            return {"result": {**result.result, "session_id": session_id, "status": "released",
+                               "released": True, "breakdown": _rows_to_list(breakdown)}}, None
     except sqlite3.Error as exc:
         logger.error("%s: lỗi SQLite: %s", action, exc)
         return {}, "Lỗi cơ sở dữ liệu trên máy chủ."
@@ -1365,12 +1381,13 @@ def handle_marketplace_action(
                 return {}, "Chỉ ứng viên mới được xem đơn của mình."
             rows = connection.execute(
                 """
-                SELECT ja.*,jp.title AS job_title,jp.title AS title,jp.location,
+                SELECT ja.*,jp.title AS job_title,jp.title AS title,jp.location, ai.offer_response, ai.decision_note,
                        COALESCE(cp.company_name,u.full_name) AS company_name
                 FROM job_applications ja
                 JOIN job_postings jp ON jp.id=ja.job_posting_id
                 JOIN users u ON u.id=jp.company_id
                 LEFT JOIN company_profiles cp ON cp.user_id=jp.company_id
+                LEFT JOIN application_interviews ai ON ai.application_id=ja.id
                 WHERE ja.candidate_id=? ORDER BY ja.applied_at DESC
                 """,
                 (session.user_id,),
@@ -1427,11 +1444,12 @@ def handle_marketplace_action(
             job_id = payload.get("job_id")
             sql = """
                 SELECT ja.*,jp.title AS job_title,u.full_name AS candidate_name,
-                       u.full_name AS full_name,cp.headline,u.email AS candidate_email
+                       u.full_name AS full_name,cp.headline,u.email AS candidate_email, ai.offer_response, ai.decision_note
                 FROM job_applications ja
                 JOIN job_postings jp ON jp.id=ja.job_posting_id
                 JOIN users u ON u.id=ja.candidate_id
                 LEFT JOIN candidate_profiles cp ON cp.user_id=u.id
+                LEFT JOIN application_interviews ai ON ai.application_id=ja.id
                 WHERE jp.company_id=?
             """
             params: list[Any] = [session.user_id]
@@ -1446,7 +1464,7 @@ def handle_marketplace_action(
                 return {}, "Chỉ doanh nghiệp mới cập nhật trạng thái đơn."
             application_id = payload.get("application_id")
             status = payload.get("status")
-            valid = {"submitted","reviewing","shortlisted","assessment","interview","rejected","offered"}
+            valid = {"reviewing","shortlisted","rejected"}
             if not isinstance(application_id, int) or isinstance(application_id, bool):
                 return {}, "application_id không hợp lệ."
             if status not in valid:
@@ -1454,12 +1472,14 @@ def handle_marketplace_action(
             cursor = connection.execute(
                 """
                 UPDATE job_applications SET status=?,updated_at=datetime('now','localtime')
-                WHERE id=? AND EXISTS (
+                WHERE id=? AND status IN ('submitted','reviewing','shortlisted','assessment')
+                  AND (status!='assessment' OR ?='rejected')
+                  AND EXISTS (
                     SELECT 1 FROM job_postings jp
                     WHERE jp.id=job_applications.job_posting_id AND jp.company_id=?
                 )
                 """,
-                (status, application_id, session.user_id),
+                (status, application_id, status, session.user_id),
             )
             if cursor.rowcount == 0:
                 return {}, "Không tìm thấy đơn thuộc doanh nghiệp."
@@ -1474,15 +1494,11 @@ def handle_marketplace_action(
                 return {}, "application_id không hợp lệ."
             if not isinstance(accepted, bool):
                 return {}, "accepted phải là boolean."
-            status = "offered" if accepted else "rejected"
-            cursor = connection.execute(
-                "UPDATE job_applications SET status=?,updated_at=datetime('now','localtime') WHERE id=? AND candidate_id=? AND status='offered'",
-                (status, application_id, session.user_id),
-            )
-            if cursor.rowcount == 0:
-                return {}, "Không tìm thấy đề nghị đang chờ phản hồi."
-            connection.commit()
-            return {"message": "Đã phản hồi đề nghị."}, None
+            from server.models.marketplace_repository import MarketplaceRepository
+            result = MarketplaceRepository(connection).respond_to_offer(session.user_id, application_id, accepted)
+            if result is None:
+                return {}, "Không tìm thấy đề nghị đang chờ phản hồi hoặc bạn đã phản hồi."
+            return {"message": "Đã phản hồi đề nghị.", **result}, None
         if action == "MARKETPLACE_INVITE_APPLICANT_TO_EXAM":
             if session.role != "company":
                 return {}, "Chỉ doanh nghiệp mới gửi lời mời làm bài."
@@ -1506,72 +1522,94 @@ def handle_marketplace_action(
             )
             if error:
                 return {}, error
-            if not repo.mark_assessment_after_exam_invitation(session.user_id, application_id):
-                return {}, "Đã tạo lời mời nhưng chưa cập nhật được trạng thái hồ sơ."
             return data, None
+        if action == "MARKETPLACE_INTERVIEW_EXPERTS":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới được xem chuyên gia hợp tác."
+            rows = connection.execute(
+                """SELECT DISTINCT u.id,u.full_name,u.email FROM users u
+                   JOIN company_expert_contracts c ON c.expert_id=u.id
+                   WHERE c.company_id=? AND c.status='active' AND u.role='expert'
+                     AND u.is_active=1 AND COALESCE(u.is_deleted,0)=0 ORDER BY u.full_name""",
+                (session.user_id,),
+            ).fetchall()
+            return {"experts": _rows_to_list(rows)}, None
         if action == "MARKETPLACE_SCHEDULE_APPLICATION_INTERVIEW":
             if session.role != "company":
                 return {}, "Chỉ doanh nghiệp mới đặt lịch phỏng vấn."
+            from datetime import datetime
+            from server.models.marketplace_repository import MarketplaceRepository
+            repo = MarketplaceRepository(connection)
             application_id = payload.get("application_id")
             title = str(payload.get("title") or "").strip()
             scheduled_at = str(payload.get("scheduled_at") or "").strip()
-            if not isinstance(application_id, int) or isinstance(application_id, bool) or not title or not scheduled_at:
+            duration = payload.get("duration_min", 60)
+            experts = payload.get("expert_ids", [])
+            if (type(application_id) is not int or not title or len(title)>200
+                    or type(duration) is not int or not 1 <= duration <= 480
+                    or not isinstance(experts, list) or len(experts)>1
+                    or any(type(e) is not int or e <= 0 for e in experts)):
                 return {}, "Thông tin lịch phỏng vấn không hợp lệ."
-            application = connection.execute(
-                """
-                SELECT ja.candidate_id,jp.company_id
-                FROM job_applications ja JOIN job_postings jp ON jp.id=ja.job_posting_id
-                WHERE ja.id=? AND jp.company_id=?
-                """,
-                (application_id, session.user_id),
+            try:
+                when = datetime.fromisoformat(scheduled_at)
+                scheduled_at = when.isoformat(timespec="seconds")
+            except ValueError:
+                return {}, "Thời gian phỏng vấn không hợp lệ."
+            application = repo.application_for_company(session.user_id, application_id)
+            if not application or application["status"] not in ("assessment", "shortlisted"):
+                return {}, "Chỉ lên lịch cho hồ sơ đang đánh giá."
+            candidate_id = application["candidate_id"]
+            if not repo.has_released_assessment(session.user_id, application["job_posting_id"], candidate_id):
+                return {}, "Kết quả bài thi của hồ sơ này chưa được công bố."
+            for eid in experts:
+                if not connection.execute(
+                    """SELECT 1 FROM company_expert_contracts c JOIN users u ON u.id=c.expert_id
+                       WHERE c.company_id=? AND c.expert_id=? AND c.status='active'
+                         AND u.role='expert' AND u.is_active=1 AND COALESCE(u.is_deleted,0)=0""",
+                    (session.user_id, eid),
+                ).fetchone():
+                    return {}, "Chuyên gia chưa có hợp đồng hợp tác đang hiệu lực."
+            overlap = connection.execute(
+                """SELECT 1 FROM interviews i WHERE i.status IN ('scheduled','in_progress')
+                   AND (i.candidate_id=? OR i.company_id=? OR EXISTS (
+                       SELECT 1 FROM interview_participants ip WHERE ip.interview_id=i.id AND ip.expert_id=?))
+                   AND datetime(i.scheduled_at, '+' || i.duration_min || ' minutes') > datetime(?)
+                   AND datetime(i.scheduled_at) < datetime(?, '+' || ? || ' minutes')""",
+                (candidate_id, session.user_id, experts[0] if experts else 0, scheduled_at, scheduled_at, duration),
             ).fetchone()
-            if application is None:
-                return {}, "Không tìm thấy đơn thuộc doanh nghiệp."
-            cursor = connection.execute(
-                """
-                INSERT INTO interviews(candidate_id,company_id,title,description,status,scheduled_at,duration_min,meeting_url)
-                VALUES(?,?,?,?, 'scheduled',?,?,?)
-                """,
-                (
-                    application["candidate_id"],
-                    session.user_id,
-                    title,
-                    str(payload.get("description") or "").strip(),
-                    scheduled_at,
-                    int(payload.get("duration_min") or 60),
-                    str(payload.get("meeting_url") or "").strip(),
-                ),
-            )
-            connection.execute(
-                "UPDATE job_applications SET status='interview',updated_at=datetime('now','localtime') WHERE id=?",
-                (application_id,),
-            )
-            connection.commit()
-            return {"interview_id": int(cursor.lastrowid), "message": "Đã đặt lịch phỏng vấn."}, None
+            if overlap:
+                return {}, "Lịch trùng với ứng viên, doanh nghiệp hoặc chuyên gia."
+            with connection:
+                cursor = connection.execute(
+                    """INSERT INTO interviews(candidate_id,company_id,title,description,status,scheduled_at,duration_min,meeting_url)
+                       VALUES(?,?,?,?,'scheduled',?,?,?)""",
+                    (candidate_id, session.user_id, title, str(payload.get("description") or "").strip(),
+                     scheduled_at, duration, str(payload.get("meeting_url") or "").strip()),
+                )
+                interview_id = int(cursor.lastrowid)
+                for eid in experts:
+                    connection.execute(
+                        "INSERT INTO interview_participants(interview_id,expert_id,role) VALUES(?,?,'interviewer')",
+                        (interview_id, eid),
+                    )
+                connection.execute("INSERT INTO application_interviews(application_id,interview_id) VALUES(?,?)",
+                                   (application_id, interview_id))
+                connection.execute("UPDATE job_applications SET status='interview',updated_at=datetime('now','localtime') WHERE id=?",
+                                   (application_id,))
+            return {"interview_id": interview_id, "message": "Đã đặt lịch phỏng vấn."}, None
         if action == "MARKETPLACE_DECIDE_AFTER_INTERVIEW":
             if session.role != "company":
                 return {}, "Chỉ doanh nghiệp mới quyết định tuyển dụng."
-            application_id = payload.get("application_id")
-            decision = str(payload.get("decision") or "").strip()
-            if not isinstance(application_id, int) or isinstance(application_id, bool):
-                return {}, "application_id không hợp lệ."
-            if decision not in ("offer","reject","hold"):
+            from server.models.marketplace_repository import MarketplaceRepository
+            decision = payload.get("decision")
+            if not isinstance(decision, str):
                 return {}, "Quyết định không hợp lệ."
-            status = {"offer":"offered","reject":"rejected","hold":"reviewing"}[decision]
-            cursor = connection.execute(
-                """
-                UPDATE job_applications SET status=?,updated_at=datetime('now','localtime')
-                WHERE id=? AND EXISTS (
-                    SELECT 1 FROM job_postings jp
-                    WHERE jp.id=job_applications.job_posting_id AND jp.company_id=?
-                )
-                """,
-                (status, application_id, session.user_id),
-            )
-            if cursor.rowcount == 0:
-                return {}, "Không tìm thấy đơn thuộc doanh nghiệp."
-            connection.commit()
-            return {"message": "Đã ghi nhận quyết định tuyển dụng."}, None
+            decision = {"offer": "offered", "reject": "rejected"}.get(decision, decision)
+            result = MarketplaceRepository(connection).decide_after_interview(
+                session.user_id, payload.get("application_id"), decision, payload.get("note", ""))
+            if result is None:
+                return {}, "Chỉ quyết định sau khi buổi phỏng vấn của hồ sơ đã hoàn thành."
+            return {"message": "Đã ghi nhận quyết định tuyển dụng.", **result}, None
         if action in ("DIRECT_INVITE_SEND","DIRECT_INVITE_SENT","DIRECT_INVITE_RECEIVED","DIRECT_INVITE_RESPOND","DIRECT_INVITE_CANCEL"):
             if action in ("DIRECT_INVITE_SEND","DIRECT_INVITE_SENT","DIRECT_INVITE_CANCEL") and session.role != "company":
                 return {}, "Chỉ doanh nghiệp mới gửi hoặc hủy lời mời trực tiếp."

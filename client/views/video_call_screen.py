@@ -160,19 +160,13 @@ class VideoCallScreen(QWidget):
         grid.setContentsMargins(12, 12, 12, 12)
         grid.setSpacing(8)
 
-        # Remote video — large
-        self._remote_video = QLabel("Đang chờ người còn lại tham gia...")
-        self._remote_video.setObjectName("RemoteVideo")
-        self._remote_video.setStyleSheet(
-            f"QLabel#RemoteVideo{{background:{_NAVY};color:{_MUTED};"
-            "border-radius:12px;font-size:16px;}"
-        )
+        self._peer_tiles = {}
+        self._peer_grid = QGridLayout()
+        self._remote_video = QLabel("Đang chờ người tham gia...")
         self._remote_video.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._remote_video.setMinimumSize(640, 400)
-        self._remote_video.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
-        )
-        grid.addWidget(self._remote_video, 0, 0, 1, 3)
+        self._remote_video.setStyleSheet(f"background:{_NAVY};color:{_MUTED};")
+        self._peer_grid.addWidget(self._remote_video, 0, 0)
+        grid.addLayout(self._peer_grid, 0, 0, 1, 3)
 
         # Local preview — small overlay at bottom-right
         self._local_video = QLabel("Camera tắt – nhấn Bật camera")
@@ -185,7 +179,7 @@ class VideoCallScreen(QWidget):
         self._local_video.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._local_video.setFixedSize(220, 150)
         grid.addWidget(
-            self._local_video, 0, 2,
+            self._local_video, 1, 2,
             alignment=Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight,
         )
 
@@ -196,7 +190,7 @@ class VideoCallScreen(QWidget):
         )
         self._peer_lbl.setStyleSheet(f"color:{_MUTED};font-size:11px;")
         self._peer_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        grid.addWidget(self._peer_lbl, 1, 0, 1, 3)
+        grid.addWidget(self._peer_lbl, 2, 0, 1, 3)
 
         return area
 
@@ -318,19 +312,51 @@ class VideoCallScreen(QWidget):
             self._poll_timer.timeout.connect(self._join_call)
             self._poll_timer.start()
         peers = response.data.get("peers", [])
+        self._engine.set_peers(peers)
+        self._sync_peer_tiles(peers)
+        self._peer_present = bool(peers)
         if peers:
-            peer = peers[0]
-            if not self._peer_present:
-                self._remote_video.setText("Đã vào phòng – đang chờ hình ảnh từ đối phương…")
-            self._peer_present = True
-            self._engine.set_peer(peer.get("host", ""), peer.get("video_port", 0), peer.get("audio_port", 0))
-            self._peer_lbl.setText(peer.get("full_name", "") or "Người tham gia")
-            self._set_status("connected", f"Đã vào phòng với {peer.get('full_name', '')}")
-        elif self._peer_present:
-            self._engine.set_peer("", 0, 0)
-            self._end_call()
+            self._peer_lbl.setText(" • ".join(p.get("full_name") or "Người tham gia" for p in peers))
+            self._set_status("connected", f"Trong phòng: {len(peers)+1} người")
         else:
-            self._set_status("waiting", "Đang chờ người còn lại tham gia…")
+            self._peer_lbl.setText("Chưa có người khác trong phòng")
+            self._set_status("waiting", "Đang chờ người tham gia…")
+
+    def _sync_peer_tiles(self, peers) -> None:
+        ports = {int(peer["video_port"]) for peer in peers}
+        for port in list(self._peer_tiles):
+            if port not in ports:
+                tile, _video = self._peer_tiles.pop(port)
+                self._peer_grid.removeWidget(tile)
+                tile.deleteLater()
+        self._remote_video.setVisible(not ports)
+        for index, peer in enumerate(peers):
+            port = int(peer["video_port"])
+            if port not in self._peer_tiles:
+                tile = QFrame()
+                layout = QVBoxLayout(tile)
+                video = QLabel("Đang chờ hình ảnh…")
+                video.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                video.setMinimumSize(240, 160)
+                video.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+                video.setStyleSheet(f"background:{_NAVY};color:{_MUTED};")
+                name = QLabel(peer.get("full_name") or "Người tham gia")
+                name.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                name.setStyleSheet(f"color:{_WHITE};")
+                layout.addWidget(video, 1)
+                layout.addWidget(name)
+                self._peer_tiles[port] = tile, video
+            tile, _ = self._peer_tiles[port]
+            self._peer_grid.addWidget(tile, index//2, index%2)
+
+    @Slot(int, QImage)
+    def _on_participant_frame(self, port, img):
+        if self._ended or port not in self._peer_tiles:
+            return
+        _, video = self._peer_tiles[port]
+        video.setPixmap(QPixmap.fromImage(img).scaled(
+            video.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+        ))
 
     def _start_engine(self) -> None:
         from client.video.video_call import VideoCallEngine
@@ -342,7 +368,7 @@ class VideoCallScreen(QWidget):
         self._engine.toggle_mic(True)
         self._engine.camera_error.connect(self._camera_failed)
         self._engine.local_frame_ready.connect(self._on_local_frame)
-        self._engine.remote_frame_ready.connect(self._on_remote_frame)
+        self._engine.participant_frame_ready.connect(self._on_participant_frame)
         self._engine.status_changed.connect(self._on_engine_status)
         self._engine.error_occurred.connect(
             lambda e: self._set_status("error", e)
@@ -500,3 +526,4 @@ class VideoCallScreen(QWidget):
     def closeEvent(self, event) -> None:
         self._end_call()
         super().closeEvent(event)
+

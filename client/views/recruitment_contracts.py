@@ -133,6 +133,7 @@ class CandidateResult:
     status: str
     submitted_at: str = ""
     message: str = ""
+    breakdown: tuple[tuple[str, float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -224,4 +225,5 @@ class CandidateAssessmentController(Protocol):
     def submit_exam(self, invitation_id: int) -> SubmitResult: ...
 
     def get_result(self, invitation_id: int) -> CandidateResultResponse: ...
+
 

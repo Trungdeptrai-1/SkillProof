@@ -860,8 +860,8 @@ class CompanyRecruitmentScreen(QWidget):
             score = (
                 ""
                 if result.score is None
-                else f"{result.score:g}/{result.max_score:g}"
-                if result.max_score is not None
+                else f"{10 * result.score / result.max_score:.2f}/10 ({result.score:g}/{result.max_score:g})"
+                if result.max_score is not None and result.max_score > 0
                 else f"{result.score:g}"
             )
             values = (

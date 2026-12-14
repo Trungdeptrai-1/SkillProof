@@ -828,14 +828,20 @@ class CandidateAssessmentScreen(QWidget):
             score_text = "Đang chờ chuyên gia chấm" if result.status == "grading" else "Chưa công bố điểm"
         elif result.max_score is None:
             score_text = f"Điểm: {result.score:g}"
+        elif result.max_score > 0:
+            normalized = 10 * result.score / result.max_score
+            score_text = f"Điểm: {normalized:.2f} / 10 (điểm gốc: {result.score:g} / {result.max_score:g})"
         else:
-            score_text = f"Điểm: {result.score:g} / {result.max_score:g}"
+            score_text = "Chưa xác định thang điểm"
         self._result_score.setText(score_text)
         status_text = {"completed": "Đã nộp bài – chờ công bố", "grading": "Chờ chuyên gia chấm", "graded": "Đã chấm – chờ công bố", "released": "Đã công bố"}.get(result.status, result.status)
         self._result_status.setText(f"Trạng thái: {status_text}")
-        self._result_date.setText(
-            f"Hoàn thành: {result.submitted_at}" if result.submitted_at else ""
-        )
+        details = [f"Hoàn thành: {result.submitted_at}"] if result.submitted_at else []
+        labels = {"multiple_choice": "Trắc nghiệm", "essay": "Tự luận", "coding": "Lập trình"}
+        order = {"multiple_choice": 0, "essay": 1, "coding": 2}
+        for kind, earned, maximum in sorted(getattr(result, "breakdown", ()), key=lambda row: order.get(row[0], 3)):
+            details.append(f"{labels.get(kind, kind)}: {earned:g}/{maximum:g}")
+        self._result_date.setText("\n".join(details))
         self._status.set_status(result.message or "Đã tải kết quả.", "success")
 
     def _handle_back(self) -> None:

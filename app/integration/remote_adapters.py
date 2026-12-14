@@ -563,6 +563,8 @@ class RemoteCandidateAssessmentAdapter(RemoteSessionAdapter):
             status=str(raw.get("status") or ""),
             submitted_at=str(raw.get("submitted_at") or ""),
             message="" if raw.get("released") else "Kết quả chưa được công bố.",
+            breakdown=tuple((row["kind"], float(row["score"]), float(row["max_score"]))
+                            for row in raw.get("breakdown", []) if row.get("score") is not None),
         )
         return CandidateResultResponse(True, result=result)
 
@@ -703,6 +705,12 @@ class RemoteMarketplaceAdapter(RemoteSessionAdapter):
             {"application_id": application_id, "accepted": accepted},
         )
 
+    def list_interview_experts(self):
+        result = self._result("MARKETPLACE_INTERVIEW_EXPERTS")
+        if result.success:
+            result.data = (result.data or {}).get("experts", [])
+        return result
+
     def schedule_application_interview(
         self,
         application_id,
@@ -711,6 +719,7 @@ class RemoteMarketplaceAdapter(RemoteSessionAdapter):
         description="",
         duration_min=60,
         meeting_url=None,
+        expert_ids=(),
     ):
         return self._result(
             "MARKETPLACE_SCHEDULE_APPLICATION_INTERVIEW",
@@ -721,6 +730,7 @@ class RemoteMarketplaceAdapter(RemoteSessionAdapter):
                 "description": description,
                 "duration_min": duration_min,
                 "meeting_url": meeting_url,
+                "expert_ids": list(expert_ids),
             },
         )
 
@@ -1044,6 +1054,15 @@ class RemoteExamMonitorAdapter(RemoteSessionAdapter):
 
 
 class RemoteInterviewAdapter(RemoteSessionAdapter):
+    def list_scheduling_options(self):
+        from types import SimpleNamespace
+        candidates, _ = self._send("EXAM_LIST_CANDIDATES", {"search": ""})
+        experts, _ = self._send("MARKETPLACE_INTERVIEW_EXPERTS")
+        return SimpleNamespace(
+            candidates=tuple({**row, "label": row["full_name"]} for row in (candidates or {}).get("candidates", [])),
+            experts=tuple({**row, "label": row["full_name"]} for row in (experts or {}).get("experts", [])),
+        )
+
     def list_interviews(self):
         from client.views.extended_workflow_contracts import InterviewEntry, WorkflowListResult
         data, error = self._send("LIST_MY_INTERVIEWS")
@@ -1194,4 +1213,5 @@ def create_remote_supplementary_controllers():
         RemoteInterviewAdapter(),
         RemoteCertificateAdapter(),
     )
+
 

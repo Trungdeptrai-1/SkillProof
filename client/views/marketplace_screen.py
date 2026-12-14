@@ -611,6 +611,13 @@ class MarketplaceScreen(QWidget):
         interview_controls.addWidget(self.interview_datetime, 1)
         interview_controls.addWidget(self.interview_url, 2)
         interview_layout.addLayout(interview_controls)
+        expert_controls = QHBoxLayout()
+        expert_controls.addWidget(QLabel("Chuyên gia phỏng vấn:"))
+        self.interview_expert = QComboBox()
+        self.interview_expert.addItem("Không chỉ định", 0)
+        expert_controls.addWidget(self.interview_expert, 1)
+        expert_controls.addWidget(button("Tải chuyên gia", self._load_interview_experts))
+        interview_layout.addLayout(expert_controls)
         interview_layout.addWidget(button(
             "Lên lịch phỏng vấn sau khi công bố kết quả thi",
             self._schedule_selected_interview, True
@@ -807,6 +814,7 @@ class MarketplaceScreen(QWidget):
         else:
             self._load_positions()
             self._load_assessment_exams()
+            self._load_interview_experts()
             self._load_talents()
             self._load_sent_invites()
 
@@ -1041,13 +1049,29 @@ class MarketplaceScreen(QWidget):
         if self._result(result, "Đã gửi lời mời làm bài thi."):
             self._load_applicants()
 
+    def _load_interview_experts(self) -> None:
+        loader = getattr(self.controller, "list_interview_experts", None)
+        if not callable(loader):
+            return
+        result = loader()
+        if not self._result(result):
+            return
+        previous = self.interview_expert.currentData()
+        self.interview_expert.clear()
+        self.interview_expert.addItem("Không chỉ định", 0)
+        for expert in result.data:
+            self.interview_expert.addItem(expert["full_name"], expert["id"])
+        index = self.interview_expert.findData(previous)
+        if index >= 0:
+            self.interview_expert.setCurrentIndex(index)
+
     def _schedule_selected_interview(self) -> None:
         application_id = selected_id(self.applicants_table)
         if application_id is None:
             self.status.setText("Chọn một hồ sơ đã hoàn thành đánh giá.")
             return
         status_item = self.applicants_table.item(self.applicants_table.currentRow(), 3)
-        if status_item is None or (status_item.data(Qt.ItemDataRole.UserRole + 1) or status_item.text()) != "assessment":
+        if status_item is None or (status_item.data(Qt.ItemDataRole.UserRole + 1) or status_item.text()) not in ("assessment", "shortlisted"):
             self.status.setText("Chỉ lên lịch từ hồ sơ ở bước đánh giá năng lực.")
             return
         title = self.interview_title.text().strip()
@@ -1060,9 +1084,12 @@ class MarketplaceScreen(QWidget):
         ) != QMessageBox.StandardButton.Yes:
             return
         scheduled_at = self.interview_datetime.dateTime().toString(Qt.DateFormat.ISODate)
+        expert_id = self.interview_expert.currentData()
+        kwargs = {"meeting_url": self.interview_url.text().strip() or None}
+        if expert_id:
+            kwargs["expert_ids"] = (int(expert_id),)
         result = self.controller.schedule_application_interview(
-            application_id, title, scheduled_at,
-            meeting_url=self.interview_url.text().strip() or None,
+            application_id, title, scheduled_at, **kwargs,
         )
         if self._result(result, "Đã lên lịch phỏng vấn. Ứng viên có thể xem trong mục Phỏng vấn."):
             self._load_applicants()
@@ -1227,3 +1254,4 @@ class MarketplaceScreen(QWidget):
             return
         if self._result(self.invitation_controller.cancel(invite_id), "Đã hủy lời mời."):
             self._load_sent_invites()
+
