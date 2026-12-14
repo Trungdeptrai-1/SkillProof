@@ -268,6 +268,7 @@ class GradingScreen(QWidget):
             and self._controller is not None
             and item is not None
             and item.status == "graded"
+            and getattr(self._controller, "can_release", True)
         )
         self._score.setEnabled(can_grade)
         self._feedback.setEnabled(can_grade)
@@ -324,3 +325,4 @@ class GradingScreen(QWidget):
     def _handle_back(self) -> None:
         if self._on_back_cb is not None:
             self._on_back_cb()
+
