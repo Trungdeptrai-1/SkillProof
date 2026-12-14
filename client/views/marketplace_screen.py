@@ -957,15 +957,11 @@ class MarketplaceScreen(QWidget):
         )
 
     def _load_positions(self) -> None:
-        # Position listing belongs to the existing Company recruitment controller.
-        from server.controllers.recruitment_controller import RecruitmentController
-        from server.services.recruitment_service import RecruitmentService
-        from server.models.recruitment_repository import RecruitmentRepository
-        result = RecruitmentController(RecruitmentService(RecruitmentRepository())).list_positions()
+        result = self.controller.list_positions()
         self.positions.blockSignals(True)
         self.positions.clear()
         if result.success:
-            for row in result.positions:
+            for row in result.data:
                 self.positions.addItem(str(row["title"]), int(row["id"]))
         self.positions.blockSignals(False)
         self.invite_position.clear()
