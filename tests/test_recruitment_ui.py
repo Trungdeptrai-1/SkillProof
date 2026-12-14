@@ -426,7 +426,7 @@ def test_candidate_screen_without_controller_disables_exam_actions(qt_app):
 )
 def test_main_window_routes_recruitment_views_by_role(
     fresh_db,
-    auth,
+    tcp_login,
     qt_app,
     monkeypatch,
     role,
@@ -444,8 +444,7 @@ def test_main_window_routes_recruitment_views_by_role(
         "VALUES(?,?,?,?,?,1)",
         (role, email, hash_password("RecruitmentPass1"), role.title(), role),
     )
-    login = auth.login(email, "RecruitmentPass1")
-    assert login.success
+    user = tcp_login(email, "RecruitmentPass1")
 
     company_controller = CompanyRecruitmentMock()
     candidate_controller = CandidateAssessmentMock()
@@ -453,7 +452,7 @@ def test_main_window_routes_recruitment_views_by_role(
         company_recruitment_controller=company_controller,
         candidate_assessment_controller=candidate_controller,
     )
-    window._show_dashboard(login.user)
+    window._show_dashboard(user)
     _button(window._dashboard, menu_label).click()
 
     screen = getattr(window, screen_attribute)
@@ -473,12 +472,12 @@ def test_main_window_routes_recruitment_views_by_role(
 
 
 def test_main_window_uses_real_recruitment_adapters_by_default(
-    fresh_db, auth, qt_app, monkeypatch
+    fresh_db, tcp_login, qt_app, monkeypatch
 ):
     import app.database.schema as schema
-    from app.integration.recruitment_adapters import (
-        CandidateAssessmentAdapter,
-        CompanyRecruitmentAdapter,
+    from app.integration.remote_adapters import (
+        RemoteCandidateAssessmentAdapter,
+        RemoteCompanyRecruitmentAdapter,
     )
     from app.ui.main_window import MainWindow
     from app.utils.helpers import hash_password
@@ -493,17 +492,16 @@ def test_main_window_uses_real_recruitment_adapters_by_default(
         """,
         ("default-company", email, hash_password(password), "Default Company", "company"),
     )
-    login = auth.login(email, password)
-    assert login.success
+    user = tcp_login(email, password)
 
     window = MainWindow()
     assert isinstance(
-        window._company_recruitment_controller, CompanyRecruitmentAdapter
+        window._company_recruitment_controller, RemoteCompanyRecruitmentAdapter
     )
     assert isinstance(
-        window._candidate_assessment_controller, CandidateAssessmentAdapter
+        window._candidate_assessment_controller, RemoteCandidateAssessmentAdapter
     )
-    window._show_dashboard(login.user)
+    window._show_dashboard(user)
     _button(window._dashboard, "Tuyển dụng & đánh giá").click()
     assert window._company_recruitment is not None
     assert window._company_recruitment._position_save.isEnabled()
