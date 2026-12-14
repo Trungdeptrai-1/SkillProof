@@ -681,13 +681,20 @@ def handle_admin_action(
     try:
         if action == "ADMIN_STATISTICS":
             stats = {
-                "total_users": connection.execute("SELECT COUNT(*) FROM users").fetchone()[0],
-                "active_users": connection.execute("SELECT COUNT(*) FROM users WHERE is_active=1").fetchone()[0],
-                "inactive_users": connection.execute("SELECT COUNT(*) FROM users WHERE is_active=0").fetchone()[0],
+                "total_users": connection.execute("SELECT COUNT(*) FROM users WHERE is_deleted=0").fetchone()[0],
+                "active_users": connection.execute("SELECT COUNT(*) FROM users WHERE is_active=1 AND is_deleted=0").fetchone()[0],
+                "inactive_users": connection.execute("SELECT COUNT(*) FROM users WHERE is_active=0 AND is_deleted=0").fetchone()[0],
+                "deleted_users": connection.execute("SELECT COUNT(*) FROM users WHERE is_deleted=1").fetchone()[0],
+                "candidate_profiles": connection.execute("SELECT COUNT(*) FROM candidate_profiles").fetchone()[0],
+                "company_profiles": connection.execute("SELECT COUNT(*) FROM company_profiles").fetchone()[0],
+                "expert_profiles": connection.execute("SELECT COUNT(*) FROM expert_profiles").fetchone()[0],
+                "total_skills": connection.execute("SELECT COUNT(*) FROM skills").fetchone()[0],
+                "active_skills": connection.execute("SELECT COUNT(*) FROM skills WHERE is_active=1").fetchone()[0],
+                "inactive_skills": connection.execute("SELECT COUNT(*) FROM skills WHERE is_active=0").fetchone()[0],
             }
             stats["users_by_role"] = {}
             for row in connection.execute(
-                "SELECT role, COUNT(*) AS count FROM users GROUP BY role"
+                "SELECT role, COUNT(*) AS count FROM users WHERE is_deleted=0 GROUP BY role"
             ).fetchall():
                 stats["users_by_role"][row["role"]] = row["count"]
             return {"statistics": stats}, None
@@ -776,7 +783,7 @@ def handle_admin_action(
                 if not isinstance(active, bool):
                     return {}, "is_active phải là boolean."
                 connection.execute(
-                    "UPDATE skills SET is_active=?,updated_at=datetime('now','localtime') WHERE id=?",
+                    "UPDATE skills SET is_active=? WHERE id=?",
                     (1 if active else 0, skill_id),
                 )
                 connection.commit()
@@ -785,8 +792,7 @@ def handle_admin_action(
                 return {}, "Tên kỹ năng không được để trống."
             connection.execute(
                 """
-                UPDATE skills SET name=?,description=?,category=?,level=?,
-                    updated_at=datetime('now','localtime') WHERE id=?
+                UPDATE skills SET name=?,description=?,category=?,level=? WHERE id=?
                 """,
                 (
                     name,
