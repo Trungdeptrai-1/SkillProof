@@ -451,7 +451,7 @@ class RemoteCandidateAssessmentAdapter(RemoteSessionAdapter):
                 position_title=str(row.get("position_title") or ""),
                 assessment_title=str(row.get("exam_title") or row.get("assessment_title") or ""),
                 duration_minutes=int(row.get("duration_min") or 60),
-                status=("completed" if row.get("session_status") == "completed" else "in_progress" if row.get("session_status") == "in_progress" else str(row.get("status") or "")),
+                status=("scheduled" if row.get("status") == "pending" else str(row.get("session_status") or "accepted") if row.get("status") == "accepted" else str(row.get("status") or "")),
                 scheduled_at=str(row.get("scheduled_at") or ""),
             )
             for row in (data or {}).get("invitations", [])
