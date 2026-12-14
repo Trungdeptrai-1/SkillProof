@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from queue import Empty, SimpleQueue
 
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (
@@ -42,7 +43,14 @@ class TCPDemoScreen(QWidget):
         self._session = DesktopTcpSession.instance()
         self.ping_result.connect(self._handle_ping_result)
         self.server_info_result.connect(self._handle_server_info_result)
+        self._results = SimpleQueue()
         self._build_ui()
+        # Workers only write Python data to the queue; never touch a QObject
+        # which can be deleted while a network response is still in flight.
+        self._result_timer = QTimer(self)
+        self._result_timer.setInterval(50)
+        self._result_timer.timeout.connect(self._drain_results)
+        self._result_timer.start()
         self.refresh()
 
     def _build_ui(self) -> None:
@@ -150,6 +158,8 @@ class TCPDemoScreen(QWidget):
         self._btn_sinfo = self._btn_refresh
 
     def refresh(self) -> None:
+        if self._closed:
+            return
         connected = self._session.is_connected
         user = self._session.get_user()
         self._status_badge.setText("Đã kết nối" if connected else "Mất kết nối")
@@ -173,10 +183,7 @@ class TCPDemoScreen(QWidget):
         )
         self._render_log()
         if self._session.is_connected:
-            self._session.server_info_async(
-                lambda success, data, error:
-                self.server_info_result.emit(success, data or {}, error)
-            )
+            self._request_server_info()
 
     def _render_log(self) -> None:
         entries = self._session.get_request_log()
@@ -193,17 +200,35 @@ class TCPDemoScreen(QWidget):
                 lines.append(str(entry["error"]))
         self._log_view.setPlainText("\n".join(lines))
 
+    def _request_server_info(self) -> None:
+        results = self._results
+        self._session.server_info_async(
+            lambda success, data, error: results.put(("info", success, data or {}, error))
+        )
+
+    def _drain_results(self) -> None:
+        if self._closed:
+            return
+        while True:
+            try:
+                kind, success, value, message = self._results.get_nowait()
+            except Empty:
+                break
+            if kind == "ping":
+                self.ping_result.emit(success, value, message)
+            else:
+                self.server_info_result.emit(success, value, message)
+
     def check_connection(self) -> None:
+        if self._closed:
+            return
         self._btn_ping.setEnabled(False)
         self._btn_ping.setText("Đang kiểm tra...")
+        results = self._results
         self._session.ping_async(
-            lambda success, latency, message:
-            self.ping_result.emit(success, latency, message)
+            lambda success, latency, message: results.put(("ping", success, latency, message))
         )
-        self._session.server_info_async(
-            lambda success, data, error:
-            self.server_info_result.emit(success, data or {}, error)
-        )
+        self._request_server_info()
 
     def _handle_server_info_result(
         self,
@@ -246,10 +271,12 @@ class TCPDemoScreen(QWidget):
         self._render_log()
 
     def cleanup(self) -> None:
-        return
+        self._closed = True
+        self._result_timer.stop()
+        self.on_back = None
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        self._closed = True
+        self.cleanup()
         super().closeEvent(event)
 
     def _handle_back(self) -> None:
