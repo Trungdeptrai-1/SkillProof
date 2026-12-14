@@ -78,3 +78,32 @@ class TestTCPDemoScreenInit:
             src = f.read()
         for forbidden in ("flask", "fastapi", "requests", "http.server"):
             assert forbidden not in src.lower()
+
+
+def test_late_network_response_after_diagnostic_is_deleted(qt_app, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from shiboken6 import isValid
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    from client.views.tcp_demo_screen import TCPDemoScreen
+
+    callbacks = []
+    session = DesktopTcpSession.instance()
+    monkeypatch.setattr(session, "ping_async", callbacks.append)
+    monkeypatch.setattr(session, "server_info_async", callbacks.append)
+    screen = TCPDemoScreen()
+    screen.check_connection()
+    ping_callback, info_callback = callbacks[-2:]
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(ping_callback, True, 2.0, "PONG").result()
+        screen._drain_results()
+        assert screen._btn_ping.isEnabled()
+        assert "2.0 ms" in screen._latency_label.text()
+        screen.cleanup()
+        assert not screen._result_timer.isActive()
+        screen.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not isValid(screen)
+        # An in-flight callback after deletion must only enqueue Python data.
+        worker.submit(info_callback, True, {"app_name": "SkillProof"}, "").result()
+        worker.submit(ping_callback, True, 3.0, "PONG").result()
