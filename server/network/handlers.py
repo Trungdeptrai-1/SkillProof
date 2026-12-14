@@ -1191,134 +1191,115 @@ def handle_exam_action(
     *,
     connection: sqlite3.Connection,
 ) -> tuple[dict[str, Any], str | None]:
+    """Use the existing exam business rules with the authenticated TCP actor."""
+    from server.models.recruitment_repository import RecruitmentRepository
+    from server.services.exam_service import ExamOption, ExamResult, ExamService
+
     session = _require_session(payload)
     if session is None:
         return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+
+    class TcpExamService(ExamService):
+        def _user_id_for_role(self, role):
+            if session.role != role:
+                return ExamResult(ExamResult.WRONG_ROLE)
+            return session.user_id
+
+    repo = RecruitmentRepository(connection)
+    service = TcpExamService(repo, repo)
     try:
+        if action == "EXAM_LIST_CANDIDATES":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới tìm ứng viên."
+            return {"candidates": repo.list_candidates(session.user_id, str(payload.get("search") or ""))}, None
         if action == "EXAM_LIST_INVITATIONS":
-            if session.role != "candidate":
-                return {}, "Chỉ ứng viên mới xem được lời mời làm bài."
-            rows = connection.execute(
-                """
-                SELECT ri.*,jp.title AS position_title,ep.title AS assessment_title,
-                       ep.duration_min,u.full_name AS company_name
-                FROM recruitment_invitations ri
-                JOIN job_postings jp ON jp.id=ri.job_posting_id
-                JOIN exam_papers ep ON ep.id=ri.exam_paper_id
-                JOIN users u ON u.id=ri.company_id
-                WHERE ri.candidate_id=? ORDER BY ri.created_at DESC
-                """,
-                (session.user_id,),
-            ).fetchall()
-            return {"invitations": _rows_to_list(rows)}, None
+            result = service.list_invitations()
+            return ({"invitations": result.invitations}, None) if result.success else ({}, result.message)
         if action == "EXAM_LIST_COMPANY":
-            if session.role != "company":
-                return {}, "Chỉ doanh nghiệp mới xem được bài thi."
-            rows = connection.execute(
-                "SELECT * FROM exam_papers WHERE created_by=? ORDER BY id DESC",
-                (session.user_id,),
-            ).fetchall()
-            return {"exams": _rows_to_list(rows)}, None
+            result = service.list_exams()
+            return ({"exams": result.exams}, None) if result.success else ({}, result.message)
+        if action == "EXAM_LIST_EXPERTS":
+            result = service.list_contracted_experts()
+            return ({"experts": result.experts}, None) if result.success else ({}, result.message)
         if action == "EXAM_CREATE":
-            if session.role != "company":
-                return {}, "Chỉ doanh nghiệp mới tạo được bài thi."
-            title = str(payload.get("title") or "").strip()
-            duration = payload.get("duration_min")
-            if not title or not isinstance(duration, int) or isinstance(duration, bool) or duration <= 0:
-                return {}, "Tên bài thi và thời lượng không hợp lệ."
-            cursor = connection.execute(
-                """
-                INSERT INTO exam_papers(title,description,duration_min,total_points,created_by,skill_id,status)
-                VALUES(?,?,?,?,?,?,'draft')
-                """,
-                (
-                    title,
-                    str(payload.get("description") or "").strip(),
-                    duration,
-                    payload.get("total_points", 100),
-                    session.user_id,
-                    payload.get("skill_id"),
-                ),
+            result = service.create_exam(
+                payload.get("title"), payload.get("description", ""),
+                payload.get("duration_min"), payload.get("total_points", 100),
+                skill_id=payload.get("skill_id"),
             )
-            connection.commit()
-            return {"exam_id": int(cursor.lastrowid), "message": "Đã tạo bài thi."}, None
-        if action == "EXAM_PUBLISH":
-            if session.role != "company":
-                return {}, "Chỉ doanh nghiệp mới công bố bài thi."
-            exam_id = payload.get("exam_id")
-            if not isinstance(exam_id, int) or isinstance(exam_id, bool):
-                return {}, "exam_id không hợp lệ."
-            cursor = connection.execute(
-                "UPDATE exam_papers SET status='published' WHERE id=? AND created_by=?",
-                (exam_id, session.user_id),
-            )
-            if cursor.rowcount == 0:
-                return {}, "Không tìm thấy bài thi thuộc doanh nghiệp."
-            connection.commit()
-            return {"message": "Đã công bố bài thi."}, None
+            return ({"exam_id": result.exam["id"], "message": result.message}, None) if result.success else ({}, result.message)
         if action == "EXAM_ADD_QUESTION":
-            if session.role != "company":
-                return {}, "Chỉ doanh nghiệp mới thêm câu hỏi."
-            exam_id = payload.get("exam_id")
-            expert_id = payload.get("expert_id")
-            prompt = str(payload.get("prompt") or "").strip()
             options = payload.get("options")
-            if not isinstance(exam_id, int) or isinstance(exam_id, bool):
-                return {}, "exam_id không hợp lệ."
-            if not prompt or not isinstance(options, list) or len(options) < 2:
-                return {}, "Câu hỏi phải có nội dung và ít nhất hai đáp án."
-            exam = connection.execute(
-                "SELECT id FROM exam_papers WHERE id=? AND created_by=?",
-                (exam_id, session.user_id),
-            ).fetchone()
-            if exam is None:
-                return {}, "Không tìm thấy bài thi thuộc doanh nghiệp."
-            cursor = connection.execute(
-                """
-                INSERT INTO question_bank(expert_id,skill_id,title,content,question_type,points,is_published)
-                VALUES(?,?,?,?,'multiple_choice',10,1)
-                """,
-                (
-                    expert_id if isinstance(expert_id, int) and not isinstance(expert_id, bool) else session.user_id,
-                    payload.get("skill_id"),
-                    prompt,
-                    prompt,
-                ),
+            correct = payload.get("correct_option_index")
+            if not isinstance(options, list) or not isinstance(correct, int) or isinstance(correct, bool) or not 0 <= correct < len(options):
+                return {}, "Đáp án đúng không hợp lệ."
+            if any(not isinstance(option, str) for option in options):
+                return {}, "Nội dung đáp án không hợp lệ."
+            prompt = payload.get("prompt")
+            result = service.add_question(
+                payload.get("exam_id"), prompt, prompt,
+                tuple(ExamOption(option, index == correct) for index, option in enumerate(options)),
+                expert_id=payload.get("expert_id"),
             )
-            question_id = int(cursor.lastrowid)
-            correct_index = payload.get("correct_option_index")
-            for index, text in enumerate(options):
-                if not isinstance(text, str) or not text.strip():
-                    connection.rollback()
-                    return {}, "Đáp án không được để trống."
-                connection.execute(
-                    "INSERT INTO question_options(question_id,content,is_correct) VALUES(?,?,?)",
-                    (question_id, text.strip(), 1 if index == correct_index else 0),
-                )
-            connection.execute(
-                "INSERT INTO exam_paper_questions(exam_paper_id,question_id,order_index,points) VALUES(?,?,?,10)",
-                (exam_id, question_id, payload.get("order_index", 0)),
-            )
-            connection.commit()
-            return {"question_id": question_id, "message": "Đã thêm câu hỏi."}, None
+            return ({"question": result.question, "message": result.message}, None) if result.success else ({}, result.message)
+        if action == "EXAM_PUBLISH":
+            result = service.publish_exam(payload.get("exam_id"))
+            return ({"message": result.message}, None) if result.success else ({}, result.message)
         if action == "EXAM_INVITE_CANDIDATE":
-            if session.role != "company":
-                return {}, "Chỉ doanh nghiệp mới mời ứng viên làm bài."
-            job_id = payload.get("job_posting_id")
-            exam_id = payload.get("exam_id")
-            candidate_id = payload.get("candidate_id")
-            if not all(isinstance(value, int) and not isinstance(value, bool) and value > 0
-                       for value in (job_id, exam_id, candidate_id)):
-                return {}, "job_posting_id, exam_id và candidate_id phải là số nguyên dương."
-            cursor = connection.execute(
-                """
-                INSERT INTO recruitment_invitations(job_posting_id,company_id,candidate_id,exam_paper_id,status)
-                VALUES(?,?,?,?, 'pending')
-                """,
-                (job_id, session.user_id, candidate_id, exam_id),
+            result = service.invite_candidate(
+                payload.get("job_posting_id"), payload.get("exam_id"), payload.get("candidate_id"),
             )
-            connection.commit()
-            return {"invitation_id": int(cursor.lastrowid), "message": "Đã gửi lời mời làm bài."}, None
+            return ({"invitation_id": result.invitation["id"], "message": result.message}, None) if result.success else ({}, result.message)
+        if action == "EXAM_LIST_SUBMISSIONS":
+            result = service.list_submissions(payload.get("exam_id"))
+            return ({"submissions": result.submissions}, None) if result.success else ({}, result.message)
+        if action == "EXAM_RELEASE_RESULTS":
+            result = service.release_results(payload.get("exam_id"))
+            return ({"message": result.message}, None) if result.success else ({}, result.message)
+        if action == "EXAM_OPEN":
+            invitation_id = payload.get("invitation_id")
+            accepted = service.accept_invitation(invitation_id)
+            if not accepted.success:
+                return {}, accepted.message
+            session_id = accepted.invitation.get("exam_session_id")
+            started = service.start_exam(session_id)
+            if not started.success:
+                return {}, started.message
+            result = service.list_questions(session_id)
+            if not result.success:
+                return {}, result.message
+            exam = repo.get_candidate_invitation(invitation_id, session.user_id)
+            # Candidate payloads intentionally omit correct answers.
+            questions = [
+                {"id": q["id"], "prompt": q["content"], "selected_option_id": q.get("selected_option_id"),
+                 "options": [{"id": opt["id"], "text": opt["content"]} for opt in q["options"]]}
+                for q in result.questions
+            ]
+            return {"exam": {"invitation_id": invitation_id, "session_id": session_id,
+                             "title": exam.get("exam_title") or exam.get("title") or "",
+                             "duration_minutes": exam["duration_min"], "questions": questions}}, None
+        if action in ("EXAM_SAVE_ANSWER", "EXAM_SUBMIT", "EXAM_RESULT"):
+            session_id = payload.get("session_id")
+            if "invitation_id" in payload:
+                invitation_id = payload["invitation_id"]
+                if not isinstance(invitation_id, int) or isinstance(invitation_id, bool):
+                    return {}, "Mã lời mời không hợp lệ."
+                invitation = repo.get_candidate_invitation(invitation_id, session.user_id)
+                if invitation is None:
+                    return {}, "Không tìm thấy lời mời thuộc ứng viên."
+                session_id = invitation.get("exam_session_id")
+            if action == "EXAM_SAVE_ANSWER":
+                result = service.save_answer(session_id, payload.get("question_id"), payload.get("selected_option_id"))
+                return ({"message": result.message}, None) if result.success else ({}, result.message)
+            if action == "EXAM_SUBMIT":
+                result = service.submit_exam(session_id)
+                return ({"message": result.message, "session_id": session_id}, None) if result.success else ({}, result.message)
+            result = service.get_result(session_id)
+            if result.status == ExamResult.RESULT_NOT_RELEASED:
+                return {"result": {"session_id": session_id, "status": "completed", "released": False}}, None
+            if not result.success:
+                return {}, result.message
+            return {"result": {**result.result, "session_id": session_id, "status": "released", "released": True}}, None
     except sqlite3.Error as exc:
         logger.error("%s: lỗi SQLite: %s", action, exc)
         return {}, "Lỗi cơ sở dữ liệu trên máy chủ."
