@@ -555,6 +555,27 @@ def test_interview_screen_loads_external_link_and_saves_notes(qt_app, monkeypatc
     candidate_view.close()
 
 
+def test_internal_video_enabled_for_selected_active_interview(qt_app):
+    controller = InterviewControllerMock()
+    controller.list_interviews = lambda: WorkflowListResult(
+        True, (
+            InterviewEntry(7, "New interview", "Candidate QA", "2026-12-14 22:49", "scheduled", ""),
+            InterviewEntry(8, "Old interview", "Candidate QA", "2026-12-05 16:00", "completed", ""),
+        ),
+    )
+    screen = InterviewScreen("candidate", controller, tcp_client=object(), session_token="test-token")
+    assert not screen._btn_video_call.isEnabled()
+    screen._table.selectRow(0)
+    assert screen._btn_video_call.isEnabled()
+    assert not screen._join_button.isEnabled()
+    screen._table.selectRow(1)
+    assert not screen._btn_video_call.isEnabled()
+    screen._table.selectRow(0)
+    screen.refresh()
+    assert not screen._btn_video_call.isEnabled()
+    screen.close()
+
+
 def test_interview_screen_role_permissions_hide_evaluation_inputs(qt_app):
     controller = InterviewControllerMock()
 
@@ -688,6 +709,9 @@ def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_stat
     interview_button.click()
     assert window._stack.currentWidget() is window._interview_screen
     assert window._interview_screen._table.rowCount() == 0
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    assert window._interview_screen._tcp_client is DesktopTcpSession.instance()
+    assert window._interview_screen._session_token == DesktopTcpSession.instance().get_token()
     window._interview_screen._back_button.click()
 
     certificate_button = next(
