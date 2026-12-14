@@ -123,6 +123,7 @@ class ExamDetails:
     title: str
     duration_minutes: int
     questions: tuple[ExamQuestion, ...]
+    session_id: int | None = None
 
 
 @dataclass(frozen=True)

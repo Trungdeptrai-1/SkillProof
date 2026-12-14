@@ -11,7 +11,7 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
     create_all_tables(conn)
     tokens, ids = {}, {}
     try:
-        for name, role in (("company", "company"), ("expert", "expert"), ("candidate", "candidate"), ("other", "expert")):
+        for name, role in (("company", "company"), ("expert", "expert"), ("candidate", "candidate"), ("other", "expert"), ("other_company", "company"), ("other_candidate", "candidate")):
             uid = conn.execute(
                 "INSERT INTO users(username,email,password,full_name,role,is_active) VALUES(?,?,?,?,?,1)",
                 (name, name + "@bank.test", "unused", name, role),
@@ -28,6 +28,8 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
             payload = {"session_token": tokens[actor], **fields}
             if action.startswith("EXAM_"):
                 data, error = handlers.handle_exam_action(action, payload, connection=conn)
+            elif action.startswith("MONITOR_"):
+                data, error = handlers.handle_monitor_action(action, payload, connection=conn)
             elif action.startswith("MARKETPLACE_"):
                 data, error = handlers.handle_marketplace_action(action, payload, connection=conn)
             elif action == "UPDATE_INTERVIEW_STATUS":
@@ -68,11 +70,34 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
         invitation = call("company", "EXAM_INVITE_CANDIDATE", job_posting_id=job, exam_id=exam, candidate_id=ids["candidate"])["invitation_id"]
         assert conn.execute("SELECT status FROM job_applications WHERE id=?", (app_id,)).fetchone()[0] == "assessment"
         call("company", "MARKETPLACE_SCHEDULE_APPLICATION_INTERVIEW", True, **schedule)
-        mcq, essay, coding = call("candidate", "EXAM_OPEN", invitation_id=invitation)["exam"]["questions"]
+        opened = call("candidate", "EXAM_OPEN", invitation_id=invitation)["exam"]
+        mcq, essay, coding = opened["questions"]
+        sid = opened["session_id"]
+        active = call("candidate", "MONITOR_GET_ACTIVE", session_id=sid)["session"]
+        assert active["id"] == sid and 0 < active["remaining_seconds"] <= 1800
+        assert call("other_candidate", "MONITOR_GET_ACTIVE", session_id=sid)["session"] is None
+        call("candidate", "MONITOR_RECORD_EVENT", True, session_id=sid, event_type="focus_lost")
+        call("candidate", "MONITOR_START", True, session_id=sid, consent_for_evidence=False)
+        call("other_candidate", "MONITOR_START", True, session_id=sid, consent_for_evidence=True)
+        call("candidate", "MONITOR_START", session_id=sid, consent_for_evidence=True)
+        call("candidate", "MONITOR_RECORD_EVENT", session_id=sid, event_type="focus_lost")
+        live = call("company", "MONITOR_COMPANY_LIST")["rows"]
+        assert len(live) == 1 and live[0]["event_type"] == "focus_lost" and live[0]["monitor_status"] == "active"
+        assert call("other_company", "MONITOR_COMPANY_LIST")["rows"] == []
+        call("candidate", "MONITOR_COMPANY_LIST", True)
+        call("candidate", "MONITOR_STOP", session_id=sid)
+        assert conn.execute("SELECT status FROM exam_sessions WHERE id=?", (sid,)).fetchone()[0] == "in_progress"
+        call("candidate", "MONITOR_RECORD_EVENT", True, session_id=sid, event_type="focus_lost")
+        call("candidate", "MONITOR_START", session_id=sid, consent_for_evidence=True)
+        call("candidate", "MONITOR_RECORD_EVENT", session_id=sid, event_type="focus_lost")
         call("candidate", "EXAM_SAVE_ANSWER", invitation_id=invitation, question_id=mcq["id"], selected_option_id=mcq["options"][2]["id"])
         call("candidate", "EXAM_SAVE_WRITTEN", invitation_id=invitation, question_id=essay["id"], answer="List is mutable.")
         call("candidate", "EXAM_SAVE_WRITTEN", invitation_id=invitation, question_id=coding["id"], answer="print(sum(map(int,input().split())))", programming_language="python")
         call("candidate", "EXAM_SUBMIT", invitation_id=invitation)
+        logs = call("company", "MONITOR_COMPANY_LIST")["rows"]
+        assert len(logs) == 2 and all(r["monitor_status"] == "flagged" for r in logs)
+        call("candidate", "MONITOR_RECORD_EVENT", True, session_id=sid, event_type="focus_lost")
+        call("candidate", "MONITOR_STOP", session_id=sid)
         rows = call("expert", "MANUAL_LIST_GRADING")["submissions"]
         assert len(rows) == 2
         call("expert", "MANUAL_SAVE_GRADE", submission_id=rows[0]["id"], score=3)

@@ -759,3 +759,55 @@ def test_admin_dashboard_navigates_to_locked_certificate_management(
     window.deleteLater()
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     qt_app.processEvents()
+
+
+def test_candidate_exam_monitor_records_one_alert_without_submitting(qt_app, monkeypatch):
+    from PySide6.QtCore import Qt
+    from client.views.candidate_assessment_screen import CandidateAssessmentScreen
+    from client.views.recruitment_contracts import (
+        CandidateInvitation, ExamDetails, ExamQuestion, ExamOption, ListResult,
+    )
+
+    class Exams:
+        def list_invitations(self):
+            return ListResult(True)
+
+    class Monitor(ExamMonitorControllerMock):
+        def __init__(self):
+            self.calls = []
+
+        def start_monitoring(self, sid):
+            self.calls.append(("start", sid))
+            return WorkflowActionResult(True)
+
+        def record_focus_lost(self, sid):
+            self.calls.append(("focus", sid))
+            return WorkflowActionResult(True)
+
+        def stop_monitoring(self, sid):
+            self.calls.append(("stop", sid))
+            return WorkflowActionResult(True)
+
+    monitor = Monitor()
+    screen = CandidateAssessmentScreen(Exams(), monitor_controller=monitor)
+    invitation = CandidateInvitation(12, "Company", "Developer", "Python", 30, "in_progress")
+    exam = ExamDetails(12, "Python", 30, (
+        ExamQuestion(1, "Question", (ExamOption(1, "A"), ExamOption(2, "B"))),
+    ), session_id=42)
+    try:
+        screen._load_exam(invitation, exam)
+        monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+        screen._monitor_button.click()
+        assert monitor.calls == []
+        monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+        screen._monitor_button.click()
+        screen._monitor_app_state(Qt.ApplicationState.ApplicationInactive)
+        screen._monitor_app_state(Qt.ApplicationState.ApplicationHidden)
+        screen._monitor_app_state(Qt.ApplicationState.ApplicationActive)
+        screen._monitor_app_state(Qt.ApplicationState.ApplicationInactive)
+        screen._monitor_button.click()
+        assert monitor.calls == [("start", 42), ("focus", 42), ("focus", 42), ("stop", 42)]
+        assert screen._submit_exam_button.isEnabled()
+        assert not screen._submitted
+    finally:
+        screen.close()

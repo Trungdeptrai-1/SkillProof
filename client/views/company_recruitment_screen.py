@@ -127,6 +127,10 @@ class CompanyRecruitmentScreen(QWidget):
         self._tabs.addTab(self._assessments_tab, "Bài thi")
         self._tabs.addTab(self._invitations_tab, "Mời ứng viên")
         self._tabs.addTab(self._results_tab, "Kết quả")
+        if callable(getattr(self._controller, "list_monitor_events", None)):
+            self._monitor_tab = self._build_monitor_tab()
+            self._tabs.addTab(self._monitor_tab, "Giám sát thi")
+            self._tabs.currentChanged.connect(self._monitor_tab_changed)
         layout.addWidget(self._tabs, stretch=1)
 
     def _build_positions_tab(self) -> QWidget:
@@ -488,6 +492,53 @@ class CompanyRecruitmentScreen(QWidget):
         )
         layout.addWidget(self._results_table, stretch=1)
         return tab
+
+    def _build_monitor_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        notice = QLabel("Nhật ký phiên thi của doanh nghiệp. Cảnh báo mất focus chỉ là tín hiệu cần xem xét, không phải kết luận gian lận.")
+        notice.setWordWrap(True)
+        layout.addWidget(notice)
+        refresh = QPushButton("Làm mới nhật ký")
+        refresh.setStyleSheet(secondary_button_style(font_size=12))
+        refresh.clicked.connect(self._refresh_monitor)
+        layout.addWidget(refresh)
+        self._monitor_status = StatusBanner(tab)
+        layout.addWidget(self._monitor_status)
+        self._monitor_table = self._make_table(
+            ["Phiên", "Ứng viên", "Bài thi", "Giám sát", "Sự kiện", "Thời điểm"]
+        )
+        layout.addWidget(self._monitor_table, 1)
+        return tab
+
+    def _monitor_tab_changed(self, index: int) -> None:
+        if self._tabs.widget(index) is self._monitor_tab:
+            self._refresh_monitor()
+
+    def _refresh_monitor(self) -> None:
+        data, error = self._controller.list_monitor_events()
+        self._monitor_table.setRowCount(0)
+        if error:
+            self._monitor_status.set_status(error, "error")
+            return
+        rows = (data or {}).get("rows", [])
+        labels = {"focus_lost": "Rời cửa sổ ứng dụng", "timeout": "Hết thời gian",
+                  "camera_active": "Camera bật", "camera_disconnected": "Camera không khả dụng",
+                  "camera_ended": "Camera tắt"}
+        statuses = {"active": "Đang giám sát", "flagged": "Có cảnh báo",
+                    "completed": "Đã dừng", "reviewed": "Đã xem xét"}
+        self._monitor_table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            values = (row["session_id"], row["candidate_name"], row["title"],
+                      statuses.get(row["monitor_status"], row["monitor_status"]),
+                      labels.get(row["event_type"], row["event_type"] or "Chưa có sự kiện"),
+                      row["occurred_at"] or "")
+            for j, value in enumerate(values):
+                self._monitor_table.setItem(i, j, QTableWidgetItem(str(value)))
+        self._monitor_status.set_status(
+            f"Đã tải {len(rows)} dòng nhật ký gần nhất." if rows else "Chưa có phiên thi bật giám sát.",
+            "success" if rows else "empty",
+        )
 
     @staticmethod
     def _make_table(headers: list[str]) -> QTableWidget:

@@ -272,6 +272,9 @@ class RemoteQuestionBankAdapter(RemoteSessionAdapter):
 class RemoteCompanyRecruitmentAdapter(CompanyRecruitmentAdapter, RemoteSessionAdapter):
     bank_mode = True
 
+    def list_monitor_events(self):
+        return self._send("MONITOR_COMPANY_LIST")
+
     def list_bank_questions(self, skill_id, expert_id):
         return RemoteQuestionBankAdapter().list_questions(skill_id, expert_id)
 
@@ -525,6 +528,7 @@ class RemoteCandidateAssessmentAdapter(RemoteSessionAdapter):
             title=str(raw.get("title") or ""),
             duration_minutes=int(raw.get("duration_minutes") or 60),
             questions=questions,
+            session_id=raw.get("session_id"),
         )
         return ExamLoadResult(True, exam)
 
@@ -1007,9 +1011,9 @@ class RemoteManualGradingAdapter(RemoteSessionAdapter):
 
 
 class RemoteExamMonitorAdapter(RemoteSessionAdapter):
-    def get_active_session(self):
+    def get_active_session(self, session_id=None):
         from client.views.extended_workflow_contracts import ActiveExamSession
-        data, error = self._send("MONITOR_GET_ACTIVE")
+        data, error = self._send("MONITOR_GET_ACTIVE", {"session_id": session_id})
         if error:
             return None
         raw = (data or {}).get("session")

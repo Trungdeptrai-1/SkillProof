@@ -700,74 +700,102 @@ def handle_monitor_action(
     session = _require_session(payload)
     if session is None:
         return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
-    if session.role != "candidate":
-        return {}, "Chỉ ứng viên mới sử dụng giám sát phiên thi."
+    from datetime import datetime
+    from server.models.recruitment_repository import RecruitmentRepository
+    from server.services.exam_service import ExamService
+    repo = RecruitmentRepository(connection)
     try:
+        if action == "MONITOR_COMPANY_LIST":
+            if session.role != "company":
+                return {}, "Chỉ doanh nghiệp mới xem nhật ký giám sát của mình."
+            rows = connection.execute(
+                """SELECT es.id AS session_id, ep.title, u.full_name AS candidate_name,
+                          es.status AS exam_status, ps.status AS monitor_status,
+                          e.event_type, e.occurred_at, e.is_violation
+                   FROM exam_sessions es
+                   JOIN exam_papers ep ON ep.id=es.exam_paper_id
+                   JOIN users u ON u.id=es.candidate_id
+                   JOIN exam_proctoring_sessions ps ON ps.exam_session_id=es.id
+                   LEFT JOIN exam_session_events e ON e.proctoring_session_id=ps.id
+                   WHERE es.company_id=? AND ep.created_by=?
+                   ORDER BY es.id DESC, e.id DESC LIMIT 200""",
+                (session.user_id, session.user_id),
+            ).fetchall()
+            return {"rows": _rows_to_list(rows)}, None
+        if session.role != "candidate":
+            return {}, "Chỉ ứng viên mới sử dụng giám sát phiên thi."
         if action == "MONITOR_GET_ACTIVE":
+            session_id = payload.get("session_id")
+            if session_id is not None and (type(session_id) is not int or session_id <= 0):
+                return {}, "session_id không hợp lệ."
             row = connection.execute(
-                """
-                SELECT es.id,ep.title,es.status,ep.duration_min,
-                       es.started_at,datetime('now','localtime') AS now_text
-                FROM exam_sessions es
-                JOIN exam_papers ep ON ep.id=es.exam_paper_id
-                WHERE es.candidate_id=? AND es.status='in_progress'
-                ORDER BY es.id DESC LIMIT 1
-                """,
-                (session.user_id,),
+                """SELECT es.id, ep.title, es.status, ep.duration_min, es.started_at
+                   FROM exam_sessions es JOIN exam_papers ep ON ep.id=es.exam_paper_id
+                   WHERE es.candidate_id=? AND es.status='in_progress'
+                     AND (? IS NULL OR es.id=?)
+                   ORDER BY es.id DESC LIMIT 1""",
+                (session.user_id, session_id, session_id),
             ).fetchone()
             if row is None:
                 return {"session": None}, None
-            remaining = max(0, int(row["duration_min"]) * 60)
-            return {"session": {
-                "id": row["id"],
-                "title": row["title"],
-                "status": row["status"],
-                "remaining_seconds": remaining,
-            }}, None
-        if action in ("MONITOR_START","MONITOR_STOP","MONITOR_RECORD_EVENT"):
+            try:
+                start = datetime.fromisoformat(row["started_at"])
+                elapsed = (datetime.now(start.tzinfo) - start).total_seconds()
+                remaining = max(0, int(row["duration_min"] * 60 - max(0, elapsed)))
+            except (TypeError, ValueError):
+                return {}, "Thời gian phiên thi không hợp lệ."
+            return {"session": {"id": row["id"], "title": row["title"],
+                                "status": row["status"], "remaining_seconds": remaining}}, None
+        if action in ("MONITOR_START", "MONITOR_STOP", "MONITOR_RECORD_EVENT"):
             session_id = payload.get("session_id")
-            if not isinstance(session_id, int) or isinstance(session_id, bool):
+            if type(session_id) is not int or session_id <= 0:
                 return {}, "session_id không hợp lệ."
-            owned = connection.execute(
-                "SELECT id,status FROM exam_sessions WHERE id=? AND candidate_id=?",
-                (session_id, session.user_id),
-            ).fetchone()
+            owned = repo.get_candidate_session(session_id, session.user_id)
             if owned is None:
                 return {}, "Phiên thi không thuộc ứng viên."
-            if action == "MONITOR_RECORD_EVENT":
-                event_type = str(payload.get("event_type") or "").strip()
-                if event_type not in ("focus_lost","timeout","camera_active","camera_disconnected","camera_ended"):
-                    return {}, "Loại sự kiện giám sát không hợp lệ."
-                details = payload.get("details")
-                if not isinstance(details, dict):
-                    details = {}
-                connection.execute(
-                    """
-                    INSERT INTO exam_session_events(exam_session_id,candidate_id,event_type,is_violation,details_json)
-                    VALUES(?,?,?,?,?)
-                    """,
-                    (
-                        session_id,
-                        session.user_id,
-                        event_type,
-                        str(details),
-                        1 if event_type in ("focus_lost","timeout") else 0,
-                    ),
-                )
-                connection.commit()
-                return {"message": "Đã ghi nhận sự kiện."}, None
+            if action == "MONITOR_STOP":
+                repo.finish_exam_proctoring_session(session_id, session.user_id)
+                return {"message": "Đã dừng giám sát; bài thi không bị nộp."}, None
+            if owned["status"] != "in_progress":
+                return {}, "Phiên thi không còn hoạt động."
             if action == "MONITOR_START":
-                if not isinstance(payload.get("consent_for_evidence"), bool):
-                    return {}, "consent_for_evidence phải là boolean."
-                if not payload["consent_for_evidence"]:
-                    return {}, "Cần đồng ý trước khi ghi nhận bằng chứng."
-            else:
-                connection.execute(
-                    "UPDATE exam_sessions SET status='completed',completed_at=datetime('now','localtime') WHERE id=?",
-                    (session_id,),
+                if payload.get("consent_for_evidence") is not True:
+                    return {}, "Cần đồng ý trước khi ghi nhận sự kiện."
+                if ExamService._time_limit_error(owned):
+                    return {}, "Phiên thi đã hết giờ hoặc thời lượng không hợp lệ."
+                proctor = repo.start_exam_proctoring_session(
+                    session_id, session.user_id, consent_for_evidence=True
                 )
-                connection.commit()
-            return {"message": "Đã cập nhật phiên giám sát."}, None
+                if proctor is None:
+                    return {}, "Không thể bắt đầu giám sát."
+                if proctor.status in ("completed", "flagged"):
+                    connection.execute(
+                        """UPDATE exam_proctoring_sessions
+                           SET status='active', ended_at=NULL, consent_for_evidence=1
+                           WHERE id=?""", (proctor.id,),
+                    )
+                    connection.commit()
+                elif proctor.status != "active":
+                    return {}, "Phiên giám sát đã được xét duyệt."
+                elif not proctor.consent_for_evidence:
+                    connection.execute(
+                        "UPDATE exam_proctoring_sessions SET consent_for_evidence=1 WHERE id=?",
+                        (proctor.id,),
+                    )
+                    connection.commit()
+                return {"message": "Đã bật giám sát phiên thi."}, None
+            event_type = payload.get("event_type")
+            if event_type not in ("focus_lost", "timeout", "camera_active", "camera_disconnected", "camera_ended"):
+                return {}, "Loại sự kiện giám sát không hợp lệ."
+            proctor = repo.get_exam_proctoring_session(session_id, session.user_id)
+            if proctor is None or proctor.status != "active" or not proctor.consent_for_evidence:
+                return {}, "Cần bật giám sát trước khi ghi sự kiện."
+            repo.record_exam_session_event(
+                session_id, session.user_id, event_type,
+                is_violation=event_type in ("focus_lost", "timeout"),
+                details={},
+            )
+            return {"message": "Đã ghi nhận sự kiện."}, None
     except sqlite3.Error as exc:
         logger.error("%s: lỗi SQLite: %s", action, exc)
         return {}, "Lỗi cơ sở dữ liệu giám sát."
@@ -1050,8 +1078,12 @@ def handle_exam_action(
                         ):
                             return {}, "Hãy lưu tất cả câu trả lời trước khi nộp bài."
                         submission = repo.submit_exam_for_grading(session_id, session.user_id)
+                        if submission:
+                            repo.finish_exam_proctoring_session(session_id, session.user_id)
                         return ({"message": "Đã nộp bài. Chờ chuyên gia chấm tự luận và Coding.", "session_id": session_id}, None) if submission else ({}, "Không thể nộp bài.")
                 result = service.submit_exam(session_id)
+                if result.success:
+                    repo.finish_exam_proctoring_session(session_id, session.user_id)
                 return ({"message": result.message, "session_id": session_id}, None) if result.success else ({}, result.message)
             result = service.get_result(session_id)
             if result.status == ExamResult.RESULT_NOT_RELEASED:

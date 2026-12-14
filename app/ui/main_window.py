@@ -375,7 +375,8 @@ class MainWindow(QMainWindow):
             return
         if self._candidate_assessments is None:
             self._candidate_assessments = CandidateAssessmentScreen(
-                controller=self._candidate_assessment_controller
+                controller=self._candidate_assessment_controller,
+                monitor_controller=self._exam_monitor_controller,
             )
             self._candidate_assessments.on_back = self._on_recruitment_back
             self._stack.addWidget(self._candidate_assessments)
