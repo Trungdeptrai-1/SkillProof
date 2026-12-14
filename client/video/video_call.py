@@ -14,8 +14,8 @@ Kiến trúc:
       → QImage.loadFromData → emit remote_frame_ready(QImage)
 
   Audio capture (PySide6/Qt6):
-    QAudioSource(format, device) → start(QIODevice)
-      → QIODevice.readyRead → read() → PCM bytes
+    QAudioSource(device, format) → start() → QIODevice
+      → QIODevice.readyRead → readAll() → PCM bytes
       → accumulate → 20ms chunks (640 bytes @ 16kHz s16le mono)
       → struct.pack("!I", len) + pcm → UDP sendto peer
 
@@ -168,10 +168,11 @@ class _UdpReceiver(QObject):
 
 # ── Audio input device (QIODevice → accumulate → emit chunks) ─────────────────
 
-class _AudioInputDevice(QIODevice):
-    """QIODevice được nối với QAudioSource.
-    QAudioSource ghi PCM vào đây qua writeData().
-    Ta gom đủ AUDIO_CHUNK_BYTES rồi emit chunk_ready.
+class _AudioInputDevice(QObject):
+    """PCM chunk accumulator, not a Qt virtual QIODevice override.
+
+    The legacy class/method names are kept for tests and callers. QAudioSource
+    owns its native read device; Python never implements native writeData.
     """
 
     chunk_ready = Signal(bytes)
@@ -180,12 +181,14 @@ class _AudioInputDevice(QIODevice):
         super().__init__(parent)
         self._buf = bytearray()
 
-    # QIODevice interface
+    # Legacy buffer interface
     def readData(self, max_size: int) -> bytes:
         return b""
 
-    def writeData(self, data) -> int:
+    def writeData(self, data, length: int | None = None) -> int:
         raw = bytes(data) if not isinstance(data, bytes) else data
+        if length is not None:
+            raw = raw[:length]
         self._buf.extend(raw)
         while len(self._buf) >= AUDIO_CHUNK_BYTES:
             chunk = bytes(self._buf[:AUDIO_CHUNK_BYTES])
@@ -240,7 +243,8 @@ class VideoCallEngine(QObject):
         self._capture_session:   QMediaCaptureSession | None = None
         self._video_sink:        QVideoSink | None           = None
         self._audio_source:      QAudioSource | None         = None
-        self._audio_input_dev:   _AudioInputDevice | None   = None
+        self._audio_input_dev:   QIODevice | None = None
+        self._audio_accumulator: _AudioInputDevice | None = None
         self._audio_sink:        QAudioSink | None           = None
         self._audio_sink_io:     QIODevice | None            = None
         self._video_send_sock:   socket.socket | None        = None
@@ -332,12 +336,15 @@ class VideoCallEngine(QObject):
     def _stop_audio_input(self) -> None:
         source, self._audio_source = self._audio_source, None
         device, self._audio_input_dev = self._audio_input_dev, None
+        accumulator, self._audio_accumulator = self._audio_accumulator, None
+        # Native QIODevice belongs to QAudioSource and is invalid after stop().
+        if device is not None:
+            self._safe_cleanup(lambda: device.readyRead.disconnect(self._drain_audio_input))
         if source is not None:
             self._safe_cleanup(source.stop)
             self._safe_cleanup(source.deleteLater)
-        if device is not None:
-            self._safe_cleanup(device.close)
-            self._safe_cleanup(device.deleteLater)
+        if accumulator is not None:
+            self._safe_cleanup(accumulator.deleteLater)
 
     def set_peer(self, host: str, video_port: int, audio_port: int) -> None:
         """Gọi khi peer join phòng (phát hiện qua polling JOIN_CALL)."""
@@ -450,18 +457,41 @@ class VideoCallEngine(QObject):
             return
 
         fmt = self._audio_format()
-        # QAudioSource is the PySide6/Qt6 name for QAudioInput in Qt5
-        self._audio_source    = QAudioSource(mics[0], fmt, self)
-        self._audio_input_dev = _AudioInputDevice(self)
-        self._audio_input_dev.open(QIODevice.OpenModeFlag.WriteOnly)
-        self._audio_input_dev.chunk_ready.connect(self._on_audio_chunk)
-
-        # Start capture: QAudioSource writes PCM into our QIODevice
-        self._audio_source.start(self._audio_input_dev)
+        # Use the native device returned by QAudioSource.start(). This avoids
+        # PySide's version-dependent virtual writeData(data, length) binding.
+        try:
+            self._audio_source = QAudioSource(mics[0], fmt, self)
+            self._audio_accumulator = _AudioInputDevice(self)
+            self._audio_accumulator.chunk_ready.connect(self._on_audio_chunk)
+            self._audio_input_dev = self._audio_source.start()
+            if self._audio_input_dev is None:
+                raise RuntimeError("QAudioSource.start() không trả thiết bị thu âm.")
+            self._audio_input_dev.readyRead.connect(self._drain_audio_input)
+            self._drain_audio_input()
+        except Exception as exc:
+            self._mic_muted = True
+            self._stop_audio_input()
+            self.error_occurred.emit(f"Không mở được microphone: {exc}")
+            logger.warning("Microphone startup failed: %s", exc)
+            return
         logger.info(
             "AudioSource started: %s  chunk=%d bytes",
             mics[0].description(), AUDIO_CHUNK_BYTES,
         )
+
+    @Slot()
+    def _drain_audio_input(self) -> None:
+        device = self._audio_input_dev
+        accumulator = self._audio_accumulator
+        if not self._running or self._mic_muted or device is None or accumulator is None:
+            return
+        try:
+            data = bytes(device.readAll())
+        except (RuntimeError, TypeError) as exc:
+            logger.warning("Microphone read failed: %s", exc)
+            return
+        if data:
+            accumulator.writeData(data)
 
     @Slot(bytes)
     def _on_audio_chunk(self, pcm: bytes) -> None:
@@ -575,7 +605,7 @@ class VideoCallEngine(QObject):
 
     @property
     def has_microphone(self) -> bool:
-        return self._audio_source is not None
+        return self._audio_source is not None and self._audio_input_dev is not None
 
 
 # ── Qt enum aliases (avoid import of Qt at module top to keep headless tests fast) ──
