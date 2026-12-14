@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -98,6 +99,7 @@ class InterviewScreen(QWidget):
         self._table.setHorizontalHeaderLabels(
             ["Buổi phỏng vấn", "Ứng viên", "Thời gian", "Trạng thái"]
         )
+        self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self._table.setMinimumHeight(120)
@@ -122,7 +124,8 @@ class InterviewScreen(QWidget):
         self._meeting_link = QLabel("Liên kết họp ngoài: chưa có dữ liệu.")
         self._meeting_link.setWordWrap(True)
         link_lay.addWidget(self._meeting_link, 1)
-        self._join_button = QPushButton("Tham gia phỏng vấn")
+        self._join_button = QPushButton("Mở link họp ngoài")
+        self._join_button.setEnabled(False)
         self._join_button.setStyleSheet(secondary_button_style(font_size=12))
         self._join_button.clicked.connect(self._join_meeting)
         link_lay.addWidget(self._join_button)
@@ -354,6 +357,7 @@ class InterviewScreen(QWidget):
             self._save_button.setEnabled(False)
             self._update_status_button.setEnabled(False)
             self._join_button.setEnabled(False)
+            self._btn_video_call.setEnabled(False)
             return
         meeting_url = self._meeting_url(item.meeting_url)
         if item.meeting_url and meeting_url is None:
@@ -514,7 +518,7 @@ class InterviewScreen(QWidget):
 
         Luồng:
         1. Kiểm tra TCP session qua DesktopTcpSession singleton
-        2. Nếu chưa có, hiện VideoCallConnectDialog
+        2. Nếu mất kết nối, yêu cầu đăng nhập lại
         3. Sau khi có session, mở VideoCallScreen
         """
         if not self._selected:
@@ -523,36 +527,27 @@ class InterviewScreen(QWidget):
             )
             return
 
-        # Kiểm tra hoặc khởi tạo TCP session
+        if self._selected.status not in {"scheduled", "in_progress"} or self._role not in {"candidate", "company", "expert"}:
+            self._status.set_status("Lịch phỏng vấn không còn khả dụng.", "error")
+            return
+
+        # Kiểm tra TCP session production
         from client.network.desktop_tcp_session import DesktopTcpSession
         tcp_sess = DesktopTcpSession.instance()
 
         if not tcp_sess.is_connected:
-            # Chưa có TCP session → hiện dialog kết nối
-            from app.services.auth_service import SessionManager
-            user = SessionManager.instance().current_user
-            email = user.email if user else ""
-            if not email:
-                self._status.set_status(
-                    "Vui lòng đăng nhập Desktop trước.", "error"
-                )
-                return
+            self._status.set_status("Mất kết nối máy chủ. Vui lòng đăng nhập lại.", "error")
+            self._btn_video_call.setEnabled(False)
+            return
 
-            from client.views.video_call_connect_dialog import VideoCallConnectDialog
-            dlg = VideoCallConnectDialog(email=email, parent=self)
-            if dlg.exec() != VideoCallConnectDialog.DialogCode.Accepted:
-                return   # User hủy
-
-        # Lấy client + token từ singleton
-        tcp_client    = tcp_sess.get_client()
         session_token = tcp_sess.get_token()
 
-        if not tcp_client or not session_token:
+        if not tcp_sess.get_client() or not session_token:
             self._status.set_status("Không thể lấy TCP session.", "error")
             return
 
         # Cập nhật instance attributes để _start_video_call_with_session
-        self._tcp_client    = tcp_client
+        self._tcp_client    = tcp_sess
         self._session_token = session_token
 
         from client.views.video_call_screen import VideoCallScreen
@@ -562,6 +557,8 @@ class InterviewScreen(QWidget):
             self._video_screen.raise_()
             return
 
+        # Tách cặp cổng theo vai trò để hai tiến trình trên cùng máy không tranh cổng.
+        video_port = {"company": 7001, "candidate": 7003, "expert": 7005}[self._role]
         self._video_screen = VideoCallScreen(
             session_token   = self._session_token,
             interview_id    = self._selected.id,
@@ -569,8 +566,8 @@ class InterviewScreen(QWidget):
             candidate_name  = self._selected.candidate_name,
             my_role         = self._role,
             tcp_client      = self._tcp_client,
-            video_port      = 7001,
-            audio_port      = 7002,
+            video_port      = video_port,
+            audio_port      = video_port + 1,
         )
         self._video_screen.on_ended = self._on_video_call_ended
         self._video_screen.setWindowTitle(
@@ -580,13 +577,20 @@ class InterviewScreen(QWidget):
 
     def _on_video_call_ended(self) -> None:
         """Dọn dẹp sau khi cuộc gọi kết thúc."""
-        if self._video_screen:
-            self._video_screen.close()
-            self._video_screen = None
+        screen, self._video_screen = self._video_screen, None
+        if screen is not None:
+            screen.on_ended = None
+            screen.hide()
+            screen.deleteLater()
         self._status.set_status(
             "Cuộc gọi video đã kết thúc.", "info"
         )
 
+    def cleanup_video_call(self) -> None:
+        if self._video_screen is not None:
+            self._video_screen.close()
+
     def _handle_back(self) -> None:
+        self.cleanup_video_call()
         if self._on_back_cb is not None:
             self._on_back_cb()
