@@ -263,6 +263,9 @@ def test_login_screen_wrong_password_and_server_unavailable_reset_loading(live_t
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
     from client.views.login_screen import LoginScreen
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    session = DesktopTcpSession.instance()
+    previous_host, previous_port = session.host, session.port
 
     app = QApplication.instance() or QApplication(["test", "-platform", "offscreen"])
     server, port = live_tcp_server
@@ -296,3 +299,5 @@ def test_login_screen_wrong_password_and_server_unavailable_reset_loading(live_t
     assert form._login_btn.isEnabled()
     assert "Server" in form._msg_label.text() or "máy chủ" in form._msg_label.text()
     screen.close()
+    session.disconnect()
+    session.configure(previous_host, previous_port)
