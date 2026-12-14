@@ -338,20 +338,13 @@ class RemoteCompanyRecruitmentAdapter(CompanyRecruitmentAdapter, RemoteSessionAd
 
     def list_contracted_experts(self):
         from client.views.recruitment_contracts import ListResult, QuestionAuthor
-        data, error = self._send("CONTRACT_LIST")
+        data, error = self._send("EXAM_LIST_EXPERTS")
         if error:
             return ListResult(False, message=error)
-        experts = []
-        for row in (data or {}).get("contracts", []):
-            if str(row.get("status") or "") in ("active", "pending_expert"):
-                experts.append(
-                    QuestionAuthor(
-                        id=int(row["expert_id"]),
-                        full_name=f"Chuyên gia #{row['expert_id']}",
-                        email="",
-                    )
-                )
-        return ListResult(True, tuple(experts))
+        return ListResult(True, tuple(
+            QuestionAuthor(int(row["id"]), str(row["full_name"]), str(row["email"]))
+            for row in (data or {}).get("experts", [])
+        ))
 
     def create_assessment(
         self,
@@ -398,6 +391,50 @@ class RemoteCompanyRecruitmentAdapter(CompanyRecruitmentAdapter, RemoteSessionAd
         return ActionResult(True, "Đã tạo và công bố bài thi.")
 
 
+    def list_candidates(self, search=""):
+        from client.views.recruitment_contracts import Candidate, ListResult
+        data, error = self._send("EXAM_LIST_CANDIDATES", {"search": search})
+        if error:
+            return ListResult(False, message=error)
+        return ListResult(True, tuple(
+            Candidate(int(row["id"]), str(row["full_name"]), str(row.get("email") or ""))
+            for row in (data or {}).get("candidates", [])
+        ))
+
+    def send_invitation(self, position_id, assessment_id, candidate_id):
+        from client.views.recruitment_contracts import ActionResult
+        data, error = self._send("EXAM_INVITE_CANDIDATE", {
+            "job_posting_id": position_id, "exam_id": assessment_id, "candidate_id": candidate_id,
+        })
+        return ActionResult(False, error) if error else ActionResult(True, (data or {}).get("message", ""))
+
+    def list_results(self):
+        from client.views.recruitment_contracts import AssessmentResultRow, ListResult
+        exams = self.list_assessments()
+        if not exams.success:
+            return ListResult(False, message=exams.message)
+        results = []
+        for exam in exams.items:
+            data, error = self._send("EXAM_LIST_SUBMISSIONS", {"exam_id": exam.id})
+            if error:
+                return ListResult(False, message=error)
+            results.extend(
+                AssessmentResultRow(
+                    candidate_name=str(row["candidate_name"]), position_title=str(row["job_title"]),
+                    assessment_title=str(row["exam_title"]), score=row.get("score"),
+                    max_score=row.get("max_score"), status=str(row["status"]),
+                    submitted_at=str(row.get("submitted_at") or ""),
+                    exam_id=exam.id, invitation_id=int(row["invitation_id"]),
+                ) for row in (data or {}).get("submissions", [])
+            )
+        return ListResult(True, tuple(results))
+
+    def release_results(self, exam_id):
+        from client.views.recruitment_contracts import ActionResult
+        data, error = self._send("EXAM_RELEASE_RESULTS", {"exam_id": exam_id})
+        return ActionResult(False, error) if error else ActionResult(True, (data or {}).get("message", ""))
+
+
 class RemoteCandidateAssessmentAdapter(RemoteSessionAdapter):
     def list_invitations(self):
         from client.views.recruitment_contracts import (
@@ -412,9 +449,9 @@ class RemoteCandidateAssessmentAdapter(RemoteSessionAdapter):
                 id=int(row["id"]),
                 company_name=str(row.get("company_name") or ""),
                 position_title=str(row.get("position_title") or ""),
-                assessment_title=str(row.get("assessment_title") or ""),
+                assessment_title=str(row.get("exam_title") or row.get("assessment_title") or ""),
                 duration_minutes=int(row.get("duration_min") or 60),
-                status=("in_progress" if str(row.get("status") or "") in ("pending","accepted") else "completed" if str(row.get("status") or "") in ("submitted","grading","graded","released") else str(row.get("status") or "")),
+                status=("completed" if row.get("session_status") == "completed" else "in_progress" if row.get("session_status") == "in_progress" else str(row.get("status") or "")),
                 scheduled_at=str(row.get("scheduled_at") or ""),
             )
             for row in (data or {}).get("invitations", [])
@@ -459,7 +496,7 @@ class RemoteCandidateAssessmentAdapter(RemoteSessionAdapter):
         data, error = self._send(
             "EXAM_SAVE_ANSWER",
             {
-                "session_id": session_id,
+                "invitation_id": session_id,
                 "question_id": question_id,
                 "selected_option_id": selected_option_id,
             },
@@ -468,17 +505,17 @@ class RemoteCandidateAssessmentAdapter(RemoteSessionAdapter):
 
     def submit_exam(self, session_id):
         from client.views.recruitment_contracts import SubmitResult
-        data, error = self._send("EXAM_SUBMIT", {"session_id": session_id})
+        data, error = self._send("EXAM_SUBMIT", {"invitation_id": session_id})
         return SubmitResult(False, message=error) if error else SubmitResult(True, message=(data or {}).get("message", ""))
 
     def get_result(self, session_id):
         from client.views.recruitment_contracts import CandidateResult, CandidateResultResponse
-        data, error = self._send("EXAM_RESULT", {"session_id": session_id})
+        data, error = self._send("EXAM_RESULT", {"invitation_id": session_id})
         if error:
             return CandidateResultResponse(False, message=error)
         raw = (data or {}).get("result") or {}
         result = CandidateResult(
-            invitation_id=int(raw.get("session_id") or session_id),
+            invitation_id=int(session_id),
             score=raw.get("score"),
             max_score=raw.get("max_score"),
             status=str(raw.get("status") or ""),
