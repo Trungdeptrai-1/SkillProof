@@ -97,6 +97,8 @@ class VideoCallScreen(QWidget):
         self._mic_on    = True
         self._camera_on = True
         self._status    = "connecting"
+        self._ended = False
+        self._joined = False
 
         self._build_ui()
         self._join_call()
@@ -229,20 +231,25 @@ class VideoCallScreen(QWidget):
     # Signaling via TCP
     # ══════════════════════════════════════════════════════════════════════
 
+    def _local_ip(self) -> str:
+        import socket
+        # Chọn giao diện theo chính địa chỉ TCP server, không phụ thuộc Internet.
+        host = getattr(self._tcp, "host", "127.0.0.1")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect((host, getattr(self._tcp, "port", 5055)))
+            return sock.getsockname()[0]
+
     def _join_call(self) -> None:
         """Gửi JOIN_CALL qua TCP để đăng ký vào phòng và lấy địa chỉ peer."""
         if self._tcp is None:
             self._set_status("error", "Chưa kết nối TCP Server.")
             return
 
-        # Lấy IP local để báo cho peer
-        import socket as _socket
         try:
-            with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as s:
-                s.connect(("8.8.8.8", 80))
-                local_ip = s.getsockname()[0]
-        except Exception:
-            local_ip = "127.0.0.1"
+            local_ip = self._local_ip()
+        except OSError as exc:
+            self._set_status("error", f"Không xác định được địa chỉ mạng: {exc}")
+            return
 
         try:
             resp = self._tcp.send("JOIN_CALL", {
@@ -260,6 +267,7 @@ class VideoCallScreen(QWidget):
             self._set_status("error", resp.error or "JOIN_CALL thất bại.")
             return
 
+        self._joined = True
         data = resp.data
         peers = data.get("peers", [])
         room_status = data.get("room_status", "waiting")
@@ -292,12 +300,9 @@ class VideoCallScreen(QWidget):
         if self._tcp is None or self._engine is None:
             return
         try:
-            import socket as _socket
-            with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as s:
-                s.connect(("8.8.8.8", 80))
-                local_ip = s.getsockname()[0]
-        except Exception:
-            local_ip = "127.0.0.1"
+            local_ip = self._local_ip()
+        except OSError:
+            return
 
         try:
             resp = self._tcp.send("JOIN_CALL", {
@@ -330,6 +335,7 @@ class VideoCallScreen(QWidget):
             video_port=self._video_port,
             audio_port=self._audio_port,
         )
+        self._engine.local_frame_ready.connect(self._on_local_frame)
         self._engine.remote_frame_ready.connect(self._on_remote_frame)
         self._engine.status_changed.connect(self._on_engine_status)
         self._engine.error_occurred.connect(
@@ -337,13 +343,7 @@ class VideoCallScreen(QWidget):
         )
         self._engine.start()
 
-        # Connect local camera to preview
-        capture = self._engine.get_capture_session()
-        if capture:
-            from PySide6.QtMultimedia import QVideoSink
-            local_sink = QVideoSink(self)
-            local_sink.videoFrameChanged.connect(self._on_local_frame)
-            capture.setVideoSink(local_sink)
+        # Preview dùng cùng nguồn frame với encoder, không thay QVideoSink.
 
     # ══════════════════════════════════════════════════════════════════════
     # Slots
@@ -359,12 +359,9 @@ class VideoCallScreen(QWidget):
         )
         self._remote_video.setPixmap(pm)
 
-    @Slot()
-    def _on_local_frame(self, frame) -> None:
-        if not frame.isValid():
-            return
-        img = frame.toImage()
-        if img.isNull():
+    @Slot(QImage)
+    def _on_local_frame(self, img: QImage) -> None:
+        if not self._camera_on or img.isNull():
             return
         pm = QPixmap.fromImage(img).scaled(
             self._local_video.width(),
@@ -431,12 +428,15 @@ class VideoCallScreen(QWidget):
 
     def _end_call(self) -> None:
         """Kết thúc cuộc gọi, dọn dẹp và callback."""
+        if self._ended:
+            return
+        self._ended = True
         # Stop poll timer
         if hasattr(self, "_poll_timer"):
             self._poll_timer.stop()
 
         # Notify server
-        if self._tcp:
+        if self._tcp and self._joined:
             try:
                 self._tcp.send("LEAVE_CALL", {
                     "session_token": self._token,
