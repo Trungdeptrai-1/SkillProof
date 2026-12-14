@@ -52,6 +52,11 @@ class QuestionDraft:
     prompt: str
     options: tuple[str, ...]
     correct_option_index: int
+    kind: str = "multiple_choice"
+    points: int = 10
+    sample_input: str = ""
+    sample_output: str = ""
+    language: str = "python"
 
 
 @dataclass(frozen=True)
@@ -104,6 +109,12 @@ class ExamQuestion:
     prompt: str
     options: tuple[ExamOption, ...]
     selected_option_id: int | None = None
+    kind: str = "multiple_choice"
+    points: float = 10
+    saved_answer: str | None = None
+    saved_language: str | None = None
+    supported_languages: tuple[str, ...] = ()
+    public_cases: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -208,6 +219,9 @@ class CandidateAssessmentController(Protocol):
         self, invitation_id: int, question_id: int, option_id: int
     ) -> ActionResult: ...
 
+    def save_written_answer(self, invitation_id: int, question_id: int, answer: str, language: str | None = None) -> ActionResult: ...
+
     def submit_exam(self, invitation_id: int) -> SubmitResult: ...
 
     def get_result(self, invitation_id: int) -> CandidateResultResponse: ...
+
