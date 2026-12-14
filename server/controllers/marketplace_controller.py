@@ -40,6 +40,16 @@ class MarketplaceController:
         return self._service.set_discoverable(visible)
 
     # Company actions
+    def list_positions(self) -> MarketplaceResult:
+        from server.controllers.recruitment_controller import RecruitmentController
+        from server.services.recruitment_service import RecruitmentService
+        from server.models.recruitment_repository import RecruitmentRepository
+        result = RecruitmentController(RecruitmentService(RecruitmentRepository())).list_positions()
+        response = MarketplaceResult("success", result.positions) if result.success else MarketplaceResult("not_found")
+        if not result.success:
+            response.message = result.message
+        return response
+
     def discover_candidates(self, search: str = "") -> MarketplaceResult:
         return self._service.discover_candidates(search)
 
