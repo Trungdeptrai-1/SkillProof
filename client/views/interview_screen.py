@@ -277,6 +277,10 @@ class InterviewScreen(QWidget):
         if self._role == "candidate":
             self._schedule_section.hide()
             self._evaluation_section.hide()
+            # Ẩn trực tiếp từng widget con: Qt isHidden() chỉ phản ánh
+            # hide() tường minh trên chính widget đó, không kế thừa từ cha.
+            self._evaluation_notes.hide()
+            self._save_button.hide()
             self._status_section.hide()
         elif self._role == "company":
             self._schedule_section.show()
@@ -354,7 +358,13 @@ class InterviewScreen(QWidget):
             self._meeting_link.setText(
                 f"Liên kết họp ngoài: {item.meeting_url or 'Chưa được cung cấp.'}"
             )
-        self._evaluation_notes.setPlainText(item.evaluation_notes)
+        # Ghi chú đánh giá là dữ liệu nội bộ của expert: chỉ nạp vào UI
+        # cho đúng role. Candidate và company không được nhận nội dung này,
+        # kể cả khi widget đã bị ẩn.
+        if self._role == "expert":
+            self._evaluation_notes.setPlainText(item.evaluation_notes)
+        else:
+            self._evaluation_notes.clear()
         self._join_button.setEnabled(
             self._role in {"candidate", "company", "expert"}
             and self._controller is not None
