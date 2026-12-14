@@ -1338,12 +1338,12 @@ def handle_marketplace_action(
                 return {}, "Chức năng này chỉ dành cho ứng viên."
             search = str(payload.get("search") or "").strip()
             location = str(payload.get("location") or "").strip()
-            clauses = ["jp.status='published'", "COALESCE(jp.is_active,1)=1"]
+            clauses = ["jp.status='published'", "u.role='company'", "u.is_active=1", "COALESCE(u.is_deleted,0)=0"]
             params: list[Any] = []
             if search:
-                clauses.append("(jp.title LIKE ? OR jp.description LIKE ? OR jp.requirements LIKE ?)")
+                clauses.append("(jp.title LIKE ? OR jp.description LIKE ? OR jp.requirements LIKE ? OR COALESCE(cp.company_name,u.full_name) LIKE ?)")
                 pattern = f"%{search}%"
-                params.extend((pattern, pattern, pattern))
+                params.extend((pattern, pattern, pattern, pattern))
             if location:
                 clauses.append("jp.location LIKE ?")
                 params.append(f"%{location}%")
@@ -1353,9 +1353,9 @@ def handle_marketplace_action(
                        jp.created_at,jp.company_id,
                        COALESCE(cp.company_name,u.full_name) AS company_name,
                        EXISTS(SELECT 1 FROM saved_job_postings sj
-                              WHERE sj.candidate_id=? AND sj.job_posting_id=jp.id) AS is_saved,
+                              WHERE sj.candidate_id=? AND sj.job_posting_id=jp.id) AS saved,
                        EXISTS(SELECT 1 FROM job_applications ja
-                              WHERE ja.candidate_id=? AND ja.job_posting_id=jp.id) AS has_applied
+                              WHERE ja.candidate_id=? AND ja.job_posting_id=jp.id) AS applied
                 FROM job_postings jp
                 JOIN users u ON u.id=jp.company_id
                 LEFT JOIN company_profiles cp ON cp.user_id=jp.company_id
@@ -1407,7 +1407,7 @@ def handle_marketplace_action(
                 return {}, "Chỉ ứng viên mới được xem đơn của mình."
             rows = connection.execute(
                 """
-                SELECT ja.*,jp.title AS job_title,jp.location,
+                SELECT ja.*,jp.title AS job_title,jp.title AS title,jp.location,
                        COALESCE(cp.company_name,u.full_name) AS company_name
                 FROM job_applications ja
                 JOIN job_postings jp ON jp.id=ja.job_posting_id
@@ -1427,12 +1427,25 @@ def handle_marketplace_action(
                 return {}, "job_id không hợp lệ."
             if len(cover_letter) > 4000:
                 return {}, "Cover letter không được vượt quá 4000 ký tự."
-            connection.execute(
-                "INSERT INTO job_applications(job_posting_id,candidate_id,cover_letter) VALUES(?,?,?)",
-                (job_id, session.user_id, cover_letter),
-            )
-            connection.commit()
-            return {"message": "Đã nộp đơn ứng tuyển."}, None
+            existing = connection.execute(
+                "SELECT id FROM job_applications WHERE job_posting_id=? AND candidate_id=?",
+                (job_id, session.user_id),
+            ).fetchone()
+            if existing is not None:
+                return {}, "Bạn đã nộp đơn vào vị trí tuyển dụng này rồi."
+            try:
+                cursor = connection.execute(
+                    """INSERT INTO job_applications(job_posting_id,candidate_id,cover_letter)
+                       VALUES(?,?,?) ON CONFLICT(job_posting_id,candidate_id) DO NOTHING""",
+                    (job_id, session.user_id, cover_letter),
+                )
+                connection.commit()
+            except sqlite3.IntegrityError:
+                connection.rollback()
+                return {}, "Không thể ứng tuyển: vị trí không còn mở hoặc tài khoản không hợp lệ."
+            if cursor.rowcount == 0:
+                return {}, "Bạn đã nộp đơn vào vị trí tuyển dụng này rồi."
+            return {"message": "Đã nộp đơn ứng tuyển.", "application_id": int(cursor.lastrowid)}, None
         if action == "MARKETPLACE_WITHDRAW":
             if session.role != "candidate":
                 return {}, "Chỉ ứng viên mới được rút đơn."
@@ -1455,10 +1468,12 @@ def handle_marketplace_action(
                 return {}, "Chỉ doanh nghiệp mới xem được hồ sơ ứng tuyển."
             job_id = payload.get("job_id")
             sql = """
-                SELECT ja.*,jp.title AS job_title,u.full_name AS candidate_name,u.email AS candidate_email
+                SELECT ja.*,jp.title AS job_title,u.full_name AS candidate_name,
+                       u.full_name AS full_name,cp.headline,u.email AS candidate_email
                 FROM job_applications ja
                 JOIN job_postings jp ON jp.id=ja.job_posting_id
                 JOIN users u ON u.id=ja.candidate_id
+                LEFT JOIN candidate_profiles cp ON cp.user_id=u.id
                 WHERE jp.company_id=?
             """
             params: list[Any] = [session.user_id]
@@ -1677,7 +1692,7 @@ def handle_recruitment_action(
     session = _require_session(payload)
     if session is None:
         return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
-    if session.role != "company" and action not in ("MARKETPLACE_BROWSE_JOBS", "MARKETPLACE_MY_APPLICATIONS"):
+    if session.role != "company":
         return {}, "Bạn không có quyền thực hiện thao tác này."
     try:
         if action == "SKILL_LIST":
@@ -1732,27 +1747,6 @@ def handle_recruitment_action(
                     return {}, "Không tìm thấy vị trí thuộc doanh nghiệp này."
             connection.commit()
             return {"position_id": position_id, "message": "Đã lưu vị trí tuyển dụng."}, None
-        if action == "MARKETPLACE_BROWSE_JOBS":
-            search = str(payload.get("search") or "").strip()
-            location = str(payload.get("location") or "").strip()
-            clauses = ["jp.status='published'"]
-            params: list[Any] = []
-            if search:
-                clauses.append("(jp.title LIKE ? OR jp.description LIKE ? OR jp.requirements LIKE ?)")
-                pattern = f"%{search}%"
-                params.extend((pattern, pattern, pattern))
-            if location:
-                clauses.append("jp.location LIKE ?")
-                params.append(f"%{location}%")
-            rows = connection.execute(
-                """
-                SELECT jp.*, u.full_name AS company_name
-                FROM job_postings jp
-                LEFT JOIN users u ON u.id=jp.company_id
-                WHERE """ + " AND ".join(clauses) + " ORDER BY jp.id DESC",
-                tuple(params),
-            ).fetchall()
-            return {"jobs": _rows_to_list(rows)}, None
     except sqlite3.Error as exc:
         logger.error("%s: lỗi SQLite: %s", action, exc)
         return {}, "Lỗi cơ sở dữ liệu trên máy chủ."
@@ -2859,7 +2853,7 @@ def _dispatch_unlocked(
         )
     if action_upper.startswith("ADMIN_"):
         return handle_admin_action(action_upper, payload, connection=connection)
-    if action_upper in ("SKILL_LIST",) or action_upper.startswith("POSITION_") or action_upper.startswith("MARKETPLACE_BROWSE"):
+    if action_upper in ("SKILL_LIST",) or action_upper.startswith("POSITION_"):
         return handle_recruitment_action(action_upper, payload, connection=connection)
     if action_upper.startswith(("MARKETPLACE_", "DIRECT_INVITE_")):
         return handle_marketplace_action(action_upper, payload, connection=connection)
