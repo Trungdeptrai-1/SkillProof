@@ -15,7 +15,6 @@ from server.network.tcp_server import SkillProofTCPServer
 @pytest.fixture()
 def live_tcp_server(tmp_path, monkeypatch):
     db_path = str(tmp_path / "client_server.db")
-    os.environ["SKILLPROOF_DB_PATH"] = db_path
     monkeypatch.setenv("SKILLPROOF_DB_PATH", db_path)
     from app.database import connection as conn_module
     conn_module.DatabaseConnection._instance = None
@@ -41,12 +40,18 @@ def live_tcp_server(tmp_path, monkeypatch):
     else:
         pytest.fail("TCP server did not start")
 
-    yield server, port
-
-    server.stop()
-    thread.join(timeout=3)
-    conn_module.DatabaseConnection._instance = None
-    conn_module.DatabaseConnection._connection = None
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    session = DesktopTcpSession.instance()
+    previous_host, previous_port = session.host, session.port
+    try:
+        yield server, port
+    finally:
+        session.disconnect()
+        session.configure(previous_host, previous_port)
+        server.stop()
+        thread.join(timeout=3)
+        conn_module.DatabaseConnection._instance = None
+        conn_module.DatabaseConnection._connection = None
 
 
 def test_two_clients_register_login_and_logout(live_tcp_server):
