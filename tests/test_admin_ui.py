@@ -4,6 +4,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from dataclasses import replace
 import gc
+import threading
+import time
 import pytest
 
 from PySide6.QtCore import QCoreApplication, QEvent
@@ -44,7 +46,6 @@ from client.views.user_management_screen import (
     UserListResult,
     UserManagementScreen,
 )
-from server.controllers.auth_controller import AuthController
 from server.models.skill_model import SkillModel
 from server.models.user_model import UserModel
 
@@ -190,8 +191,71 @@ class _SkillManagementControllerMock:
         return SkillActionResult(True, skill)
 
 
+@pytest.fixture()
+def remote_login(fresh_db):
+    """Authenticate desktop views through a real TCP server backed by the test DB."""
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    from server.network.tcp_server import SkillProofTCPServer
+
+    session = DesktopTcpSession.instance()
+    session.disconnect()
+    server = SkillProofTCPServer(host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for _ in range(150):
+            sock = getattr(server, "_server_sock", None)
+            if sock is not None:
+                try:
+                    port = sock.getsockname()[1]
+                    if port:
+                        break
+                except OSError:
+                    pass
+            time.sleep(0.02)
+        else:
+            pytest.fail("TCP server did not start")
+
+        def login(email, password):
+            session.disconnect()
+            session.configure("127.0.0.1", port)
+            finished = threading.Event()
+            errors = []
+
+            def failed(message):
+                errors.append(message)
+                finished.set()
+
+            session.connect_async(
+                email, password, on_success=finished.set, on_error=failed
+            )
+            assert finished.wait(10), "TCP login did not finish"
+            assert not errors, errors
+            assert session.is_connected
+            data = session.get_user()
+            assert data["email"] == email
+            return UserModel(
+                id=int(data["user_id"]),
+                username=data["username"],
+                email=data["email"],
+                full_name=data["full_name"],
+                role=data["role"],
+                avatar_path=None,
+                is_active=True,
+                created_at="",
+                updated_at="",
+            )
+
+        yield login
+    finally:
+        session.disconnect()
+        server.stop()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "TCP server did not stop"
+
+
 def test_admin_dashboard_routes_and_admin_features_use_real_controller(
-    monkeypatch, fresh_db, admin_user
+    monkeypatch, fresh_db, admin_user, remote_login
 ):
     from app.database import schema
     from app.ui.main_window import MainWindow
@@ -237,12 +301,10 @@ def test_admin_dashboard_routes_and_admin_features_use_real_controller(
         "INSERT INTO skills(name, category, level) VALUES (?, ?, ?)",
         ("Existing skill", "Engineering", "beginner"),
     )
-    auth = AuthController()
-    login = auth.login(*admin_user)
-    assert login.success
+    user = remote_login(*admin_user)
 
     window = MainWindow()
-    window._show_dashboard(login.user)
+    window._show_dashboard(user)
     assert isinstance(window._dashboard, AdminDashboardScreen)
     assert (
         "Tổng chưa xóa: 4"
@@ -318,10 +380,8 @@ def test_admin_dashboard_routes_and_admin_features_use_real_controller(
     window._dashboard._refresh_statistics_button.click()
     assert window._dashboard._skills_value.text() == "2"
 
-    auth.logout()
-    company_login = auth.login(*company_credentials)
-    assert company_login.success
-    window._show_dashboard(company_login.user)
+    company_user = remote_login(*company_credentials)
+    window._show_dashboard(company_user)
     dashboard = window._dashboard
     assert isinstance(dashboard, DashboardScreen)
     window._show_user_management()
@@ -330,7 +390,6 @@ def test_admin_dashboard_routes_and_admin_features_use_real_controller(
     assert window._user_management is None
     assert window._skill_management is None
 
-    auth.logout()
     window.close()
     app.processEvents()
 
@@ -387,7 +446,7 @@ def test_skill_management_view_uses_injected_controller_for_crud():
 
 
 def test_company_profile_is_client_view_and_dashboard_navigation_is_connected(
-    monkeypatch, fresh_db
+    monkeypatch, fresh_db, remote_login
 ):
     from app.database import schema
     from app.ui.main_window import MainWindow
@@ -397,12 +456,10 @@ def test_company_profile_is_client_view_and_dashboard_navigation_is_connected(
     credentials = _insert_user(
         fresh_db, "company_ui", "company-ui@example.com", "company", "Company UI"
     )
-    auth = AuthController()
-    login = auth.login(*credentials)
-    assert login.success
+    user = remote_login(*credentials)
 
     window = MainWindow()
-    window._show_dashboard(login.user)
+    window._show_dashboard(user)
     dashboard = window._dashboard
     search_button = next(
         button
@@ -459,13 +516,12 @@ def test_company_profile_is_client_view_and_dashboard_navigation_is_connected(
     assert profile._profile is not None
     assert profile._profile.company_name == "UI Company"
 
-    auth.logout()
     window.close()
     app.processEvents()
 
 
 def test_expert_profile_and_tasks_are_reached_from_expert_dashboard(
-    monkeypatch, fresh_db
+    monkeypatch, fresh_db, remote_login
 ):
     from app.database import schema
     from app.ui.main_window import MainWindow
@@ -475,12 +531,10 @@ def test_expert_profile_and_tasks_are_reached_from_expert_dashboard(
     credentials = _insert_user(
         fresh_db, "expert_ui", "expert-ui@example.com", "expert", "Expert UI"
     )
-    auth = AuthController()
-    login = auth.login(*credentials)
-    assert login.success
+    user = remote_login(*credentials)
 
     window = MainWindow()
-    window._show_dashboard(login.user)
+    window._show_dashboard(user)
     dashboard = window._dashboard
 
     contract_button = next(
@@ -517,6 +571,5 @@ def test_expert_profile_and_tasks_are_reached_from_expert_dashboard(
     assert profile._profile is not None
     assert profile._profile.title == "UI Expert"
 
-    auth.logout()
     window.close()
     app.processEvents()
