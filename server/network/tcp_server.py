@@ -27,6 +27,7 @@ import os
 import socket
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -46,6 +47,8 @@ from shared.network.protocol import (
     send_frame,
 )
 from server.network.handlers import dispatch
+from server.network.activity_log import ActivityLog
+from server.network.session_manager import tcp_session_manager
 
 logger = logging.getLogger(__name__)
 
@@ -115,15 +118,18 @@ class ClientHandler:
         db_connection: Any,
         bind_host: str,
         bind_port: int,
+        activity_log: ActivityLog | None = None,
     ) -> None:
         self._conn       = conn
         self._addr       = addr
         self._db_conn    = db_connection
         self._bind_host  = bind_host
         self._bind_port  = bind_port
+        self._activity = activity_log if activity_log is not None else ActivityLog()
 
     def run(self) -> None:
         peer = f"{self._addr[0]}:{self._addr[1]}"
+        self._activity.connect(peer)
         logger.info("[%s] Kết nối mới.", peer)
         try:
             self._conn.settimeout(CLIENT_TIMEOUT_SEC)
@@ -148,6 +154,7 @@ class ClientHandler:
                 self._conn.close()
             except OSError:
                 pass
+            self._activity.disconnect(peer)
             logger.info("[%s] Đóng kết nối.", peer)
 
     def _handle_one_request(self, peer: str) -> None:
@@ -169,24 +176,49 @@ class ClientHandler:
             send_frame(self._conn, response)
             return
 
-        logger.info("[%s] REQUEST  action=%r  id=%s", peer, action, request_id)
+        if action.upper() != "TCP_ACTIVITY_LIST":
+            logger.info("[%s] REQUEST  action=%r  id=%s", peer, action, request_id)
 
-        data, error = dispatch(
-            action,
-            payload,
-            bind_host=self._bind_host,
-            bind_port=self._bind_port,
-            connection=self._db_conn,
-        )
+        started = time.monotonic()
+        actor = tcp_session_manager.get_session(payload.get("session_token", ""))
+        if action.upper() == "TCP_ACTIVITY_LIST":
+            data, error = self._activity.snapshot(actor)
+        else:
+            data, error = dispatch(
+                action,
+                payload,
+                bind_host=self._bind_host,
+                bind_port=self._bind_port,
+                connection=self._db_conn,
+            )
+        if action.upper() == "LOGIN":
+            # Attribute login only after successful authentication; never trust
+            # the email or role submitted by the caller.
+            actor = (tcp_session_manager.get_session(data.get("session_token", ""))
+                     if error is None and isinstance(data, dict) else None)
 
         if error is not None:
             response = build_error_response(request_id, error)
-            logger.info("[%s] RESPONSE error=%r  id=%s", peer, error, request_id)
+            if action.upper() != "TCP_ACTIVITY_LIST":
+                logger.info("[%s] RESPONSE error=%r  id=%s", peer, error, request_id)
         else:
             response = build_response(request_id, data)
-            logger.info("[%s] RESPONSE success id=%s", peer, request_id)
+            if action.upper() != "TCP_ACTIVITY_LIST":
+                logger.info("[%s] RESPONSE success id=%s", peer, request_id)
 
-        send_frame(self._conn, response)
+        delivered = False
+        try:
+            send_frame(self._conn, response)
+            delivered = True
+        finally:
+            self._activity.record(peer, action, request_id, actor, payload, data,
+                                  error is None and delivered,
+                                  (time.monotonic() - started) * 1000, delivered)
+            if action.upper() != "TCP_ACTIVITY_LIST":
+                logger.info("[%s] ACTIVITY user_id=%s role=%s action=%r success=%s id=%s",
+                            peer, actor.user_id if actor else "-",
+                            actor.role if actor else "-", action,
+                            error is None and delivered, request_id)
 
     def _try_send_error(self, request_id: str, message: str) -> None:
         """Cố gắng gửi error response — bỏ qua nếu kết nối đã đóng."""
@@ -206,6 +238,7 @@ class SkillProofTCPServer:
         self._port    = port
         self._stop    = threading.Event()
         self._server_sock: socket.socket | None = None
+        self._activity = ActivityLog()
 
         # Kết nối SQLite — chỉ mở một lần trên server thread
         self._db_conn = self._open_db()
@@ -265,6 +298,7 @@ class SkillProofTCPServer:
                     self._db_conn,
                     self._host,
                     actual_port,
+                    self._activity,
                 )
                 pool.submit(handler.run)
 

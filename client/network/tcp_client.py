@@ -238,9 +238,10 @@ class TCPClient:
                                    if response and isinstance(response.data, dict) else [],
                 "error": failure or ("SERVER_ERROR" if response is not None and not response.success else None),
             }
-            with self._history_lock:
-                self._history.append(entry)
-                self._history[:] = self._history[-100:]
+            if action.upper() != "TCP_ACTIVITY_LIST":
+                with self._history_lock:
+                    self._history.append(entry)
+                    self._history[:] = self._history[-100:]
 
     def get_request_log(self) -> list[dict[str, Any]]:
         """Return newest first; callers cannot mutate stored metadata."""
