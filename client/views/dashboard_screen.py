@@ -67,8 +67,7 @@ ROLE_CONFIG: dict[str, dict] = {
             ("03", "Chứng chỉ",             "Chứng nhận kỹ năng đã đạt được"),
             ("04", "Khám phá cơ hội",       "Tìm kiếm và ứng tuyển vị trí phù hợp"),
             ("05", "Lời mời làm bài",       "Nhận lời mời, làm bài thi và xem kết quả"),
-            ("06", "Bài tự luận & Coding",  "Bài trả lời dài và lập trình"),
-            ("07", "Phỏng vấn",             "Lịch và trạng thái phỏng vấn"),
+            ("06", "Phỏng vấn",             "Lịch và trạng thái phỏng vấn"),
         ],
         "accent": "#2E7D32",
     },
@@ -82,7 +81,7 @@ ROLE_CONFIG: dict[str, dict] = {
             ("04", "Hồ sơ doanh nghiệp",     "Cập nhật thông tin doanh nghiệp"),
             ("05", "Tuyển dụng & đánh giá",  "Vị trí, bài thi, lời mời và kết quả"),
             ("06", "Hồ sơ ứng tuyển",        "Xem đơn ứng tuyển và khám phá nhân tài"),
-            ("07", "Chấm bài tự luận/Coding", "Chấm thủ công khi backend hỗ trợ"),
+            ("07", "Kết quả đánh giá", "Theo dõi điểm và công bố kết quả"),
             ("08", "Lịch phỏng vấn",         "Lịch và ghi chú đánh giá"),
             ("09", "Chứng chỉ",              "Cấp hoặc xác minh theo quyền Controller"),
         ],
@@ -105,7 +104,6 @@ ROLE_CONFIG: dict[str, dict] = {
 }
 
 EXTENDED_WORKFLOW_ROUTES = {
-    "Bài tự luận & Coding": "candidate_specialized",
     "Ngân hàng câu hỏi": "question_bank",
     "Chấm bài tự luận/Coding": "manual_grading",
     "Phỏng vấn": "interviews",
@@ -223,10 +221,11 @@ class _Sidebar(QWidget):
                     ("▣", "Tuyển dụng & đánh giá", self._handle_open_company_recruitment),
                     ("◉", "Hồ sơ ứng tuyển", self._handle_open_marketplace),
                     ("◷", "Phỏng vấn", lambda: self._handle_open_extended_workflow("interviews")),
-                    ("▤", "Chấm bài đánh giá", lambda: self._handle_open_extended_workflow("manual_grading")),
+                    ("▤", "Kết quả đánh giá", lambda: self._handle_open_extended_workflow("manual_grading")),
                 ]),
                 ("HỒ SƠ", [
                     ("▦", "Hồ sơ doanh nghiệp", self._handle_open_company_profile),
+                    ("▧", "Xác minh chứng chỉ", lambda: self._handle_open_extended_workflow("certificates")),
                 ]),
                 ("HỢP TÁC CHUYÊN MÔN", [
                     ("⌕", "Tìm chuyên gia", self._handle_open_expert_search),
@@ -253,7 +252,7 @@ class _Sidebar(QWidget):
                 "candidate": [
                     ("TÌM VIỆC", ["Khám phá cơ hội", "Hồ sơ cá nhân"]),
                     ("ĐÁNH GIÁ NĂNG LỰC", [
-                        "Lời mời làm bài", "Bài tự luận & Coding",
+                        "Lời mời làm bài",
                         "Phỏng vấn", "Chứng chỉ",
                     ]),
                 ],
@@ -616,7 +615,6 @@ class _ContentArea(QWidget):
                 "Hồ sơ cá nhân",
                 "Khám phá cơ hội",
                 "Lời mời làm bài",
-                "Bài tự luận & Coding",
                 "Phỏng vấn",
                 "Chứng chỉ",
             },
@@ -627,7 +625,7 @@ class _ContentArea(QWidget):
                 "Hồ sơ doanh nghiệp",
                 "Tuyển dụng & đánh giá",
                 "Hồ sơ ứng tuyển",
-                "Chấm bài tự luận/Coding",
+                "Kết quả đánh giá",
                 "Lịch phỏng vấn",
                 "Chứng chỉ",
             },
@@ -736,7 +734,7 @@ class _ContentArea(QWidget):
              "Theo dõi lịch hẹn, trạng thái và nội dung đánh giá.",
              "interviews"),
             ("04", "Đánh giá bài làm",
-             "Chấm bài tự luận, coding và công bố kết quả theo phân quyền.",
+             "Theo dõi điểm chuyên gia và kết quả đã công bố.",
              "grading"),
         ]
         if self._user.role == "candidate":

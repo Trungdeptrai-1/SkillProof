@@ -992,7 +992,7 @@ class RecruitmentRepository:
             SELECT rs.id, rs.invitation_id, rs.exam_session_id, rs.candidate_id,
                    rs.company_id, rs.exam_paper_id, rs.status,
                    rs.submitted_at, rs.graded_at, rs.released_at,
-                   es.total_score AS score, es.max_score,
+                   es.total_score AS score, es.max_score, ep.pass_percentage,
                    u.full_name AS candidate_name, u.email AS candidate_email,
                    jp.title AS job_title, ep.title AS exam_title
             FROM recruitment_submissions AS rs

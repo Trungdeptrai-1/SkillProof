@@ -469,10 +469,12 @@ class MainWindow(QMainWindow):
         self._stack.setCurrentWidget(self._question_bank_screen)
 
     def _show_grading(self) -> None:
-        if not (
-            self._has_session_role("company")
-            or self._has_session_role("expert")
-        ):
+        if self._has_session_role("company"):
+            self._show_company_recruitment()
+            if self._company_recruitment is not None:
+                self._company_recruitment._tabs.setCurrentWidget(self._company_recruitment._results_tab)
+            return
+        if not self._has_session_role("expert"):
             return
         if self._grading_screen is None:
             self._grading_screen = GradingScreen(

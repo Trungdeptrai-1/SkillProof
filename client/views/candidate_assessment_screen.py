@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
+import time
+import math
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractItemView,
@@ -75,6 +77,12 @@ class CandidateAssessmentScreen(QWidget):
         self._result_invitation_id: int | None = None
         self._rendering_question = False
         self._option_buttons: dict[int, QRadioButton] = {}
+        self._deadline = None
+        self._last_autosave = 0.0
+        self._timeout_recorded = False
+        self._exam_timer = QTimer(self)
+        self._exam_timer.setInterval(1000)
+        self._exam_timer.timeout.connect(self._tick_exam)
         self._setup_ui()
         if self._controller is None:
             self._set_unavailable()
@@ -191,6 +199,8 @@ class CandidateAssessmentScreen(QWidget):
         self._exam_meta = QLabel("")
         self._exam_meta.setStyleSheet(f"color:{COLOR_TEXT_MUTED};")
         layout.addWidget(self._exam_meta)
+        self._time_label = QLabel("")
+        layout.addWidget(self._time_label)
         self._monitor_notice = QLabel("")
         self._monitor_notice.setWordWrap(True)
         self._monitor_notice.setVisible(self._monitor_controller is not None)
@@ -472,6 +482,7 @@ class CandidateAssessmentScreen(QWidget):
         self._status.set_status("Đang tải bài thi...", "loading")
         response = self._controller.get_exam(invitation.id)
         if not response.success or response.exam is None:
+            self.refresh_invitations()
             self._status.set_status(
                 response.message or "Không thể tải nội dung bài thi.", "error"
             )
@@ -557,6 +568,45 @@ class CandidateAssessmentScreen(QWidget):
             "error" if invalid_saved_answer else "success",
         )
         self._tabs.setCurrentWidget(self._exam_tab)
+        if exam.remaining_seconds is not None and not self._submitted:
+            self._deadline = time.monotonic() + max(0, exam.remaining_seconds)
+            self._last_autosave = time.monotonic()
+            self._timeout_recorded = False
+            self._exam_timer.start()
+            self._tick_exam()
+
+    def _tick_exam(self):
+        if self._deadline is None or self._submitted or self._submission_in_progress:
+            return
+        remaining = max(0, math.ceil(self._deadline - time.monotonic()))
+        self._time_label.setText(f"Thời gian còn lại: {remaining//60:02d}:{remaining%60:02d}")
+        self._time_label.setStyleSheet("font-weight:700;color:" + ("#B42318" if remaining <= 60 else "#1E4D7B"))
+        if remaining == 0:
+            if not self._timeout_recorded and self._monitor_session_id is not None:
+                self._monitor_controller.record_timeout(self._monitor_session_id)
+                self._timeout_recorded = True
+            self._submit_exam(timed_out=True)
+        elif time.monotonic() - self._last_autosave >= 5:
+            self._last_autosave = time.monotonic()
+            self._autosave_drafts()
+
+    def _autosave_drafts(self):
+        if self._active_invitation is None or self._exam is None:
+            return
+        for question_id, draft in list(self._draft_answers.items()):
+            if self._saved_answers.get(question_id) == draft:
+                continue
+            if isinstance(draft, tuple):
+                if not draft[0].strip():
+                    continue
+                result = self._controller.save_written_answer(self._active_invitation.id, question_id, *draft)
+            else:
+                result = self._controller.save_answer(self._active_invitation.id, question_id, draft)
+            if result.success:
+                self._saved_answers[question_id] = draft
+            else:
+                self._status.set_status(result.message or "Chưa lưu được đáp án tự động.", "error")
+        self._update_progress()
 
     def _show_question(self, index: int) -> None:
         if self._exam is None or not self._exam.questions:
@@ -743,6 +793,8 @@ class CandidateAssessmentScreen(QWidget):
             self._monitor_notice.setText(result.message)
 
     def _stop_monitor(self, *, submitted: bool = False) -> None:
+        self._exam_timer.stop()
+        self._deadline = None
         session_id = self._monitor_session_id
         if session_id is None:
             return
@@ -773,7 +825,7 @@ class CandidateAssessmentScreen(QWidget):
         self._previous_question.setEnabled(False)
         self._next_question.setEnabled(False)
 
-    def _submit_exam(self) -> None:
+    def _submit_exam(self, timed_out: bool = False) -> None:
         if (
             self._controller is None
             or self._active_invitation is None
@@ -782,7 +834,7 @@ class CandidateAssessmentScreen(QWidget):
             or self._submission_in_progress
         ):
             return
-        if any(
+        if not timed_out and any(
             self._draft_answers.get(question.id)
             != self._saved_answers.get(question.id)
             for question in self._exam.questions
@@ -792,18 +844,19 @@ class CandidateAssessmentScreen(QWidget):
                 "Lưu các đáp án đã chọn trước khi nộp bài.", "error"
             )
             return
-        if any(q.kind != "multiple_choice" for q in self._exam.questions) and any(q.id not in self._saved_answers for q in self._exam.questions):
+        if not timed_out and any(q.kind != "multiple_choice" for q in self._exam.questions) and any(q.id not in self._saved_answers for q in self._exam.questions):
             self._status.set_status("Hoàn thành và lưu tất cả câu trắc nghiệm, tự luận và Coding trước khi nộp.", "error")
             return
-        answer = QMessageBox.question(
-            self,
-            "Xác nhận nộp bài",
-            "Bạn chắc chắn muốn nộp bài? Sau khi nộp, đáp án sẽ không thể thay đổi.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
+        if not timed_out:
+            answer = QMessageBox.question(
+                self,
+                "Xác nhận nộp bài",
+                "Bạn chắc chắn muốn nộp bài? Sau khi nộp, đáp án sẽ không thể thay đổi.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes or self._submitted or self._submission_in_progress:
+                return
 
         self._submission_in_progress = True
         self._set_exam_controls_enabled(False)
@@ -814,8 +867,9 @@ class CandidateAssessmentScreen(QWidget):
             self._status.set_status(
                 response.message or "Không thể nộp bài.", "error"
             )
-            self._set_exam_controls_enabled(True)
-            self._show_question(self._question_index)
+            if not timed_out:
+                self._set_exam_controls_enabled(True)
+                self._show_question(self._question_index)
             return
 
         self._stop_monitor(submitted=True)
@@ -918,6 +972,9 @@ class CandidateAssessmentScreen(QWidget):
             score_text = "Chưa xác định thang điểm"
         self._result_score.setText(score_text)
         status_text = {"completed": "Đã nộp bài – chờ công bố", "grading": "Chờ chuyên gia chấm", "graded": "Đã chấm – chờ công bố", "released": "Đã công bố"}.get(result.status, result.status)
+        if result.status == "released" and result.score is not None and result.max_score:
+            status_text += " · " + ("Đạt" if result.score * 100 >= result.max_score * result.pass_percentage else "Không đạt")
+            status_text += f" (ngưỡng {result.pass_percentage}%)"
         self._result_status.setText(f"Trạng thái: {status_text}")
         details = [f"Hoàn thành: {result.submitted_at}"] if result.submitted_at else []
         labels = {"multiple_choice": "Trắc nghiệm", "essay": "Tự luận", "coding": "Lập trình"}

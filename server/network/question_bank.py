@@ -88,6 +88,9 @@ def handle_question_bank(action, payload, session, connection):
                 return {}, "Chọn kỹ năng, chuyên gia và câu hỏi hợp lệ."
             if not isinstance(title, str) or not title.strip() or not isinstance(description,str) or not isinstance(duration,int) or isinstance(duration,bool) or not 1 <= duration <= 600:
                 return {}, "Tên hoặc thời lượng đề thi không hợp lệ."
+            threshold = payload.get("pass_percentage", 70)
+            if type(threshold) is not int or not 1 <= threshold <= 100:
+                return {}, "Ngưỡng đạt phải từ 1 đến 100%."
             with repo._transaction():
                 if repo.get_user_role(expert_id) != "expert" or not repo._reviewer_has_company_access(connection, session.user_id, expert_id):
                     raise ValueError("Chuyên gia chưa có hợp đồng hoạt động.")
@@ -104,6 +107,7 @@ def handle_question_bank(action, payload, session, connection):
                 if not paper:
                     raise ValueError("Không thể tạo đề thi.")
                 exam_id = paper["id"]
+                connection.execute("UPDATE exam_papers SET pass_percentage=? WHERE id=?", (threshold, exam_id))
                 connection.executemany("INSERT INTO exam_paper_questions(exam_paper_id,question_id,sort_order,points) VALUES(?,?,?,?)", [(exam_id,row["id"],i,row["points"]) for i,row in enumerate(rows,1)])
                 if not repo.publish_exam(session.user_id,exam_id):
                     raise ValueError("Không thể công bố đề thi.")

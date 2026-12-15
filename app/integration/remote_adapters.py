@@ -278,11 +278,11 @@ class RemoteCompanyRecruitmentAdapter(CompanyRecruitmentAdapter, RemoteSessionAd
     def list_bank_questions(self, skill_id, expert_id):
         return RemoteQuestionBankAdapter().list_questions(skill_id, expert_id)
 
-    def create_bank_assessment(self, title, description, duration, skill_id, expert_id, question_ids):
+    def create_bank_assessment(self, title, description, duration, skill_id, expert_id, question_ids, pass_percentage=70):
         from client.views.recruitment_contracts import ActionResult
         data, error = self._send("EXAM_BANK_CREATE_PAPER", {
             "title": title, "description": description, "duration_min": duration,
-            "skill_id": skill_id, "expert_id": expert_id, "question_ids": question_ids,
+            "skill_id": skill_id, "expert_id": expert_id, "question_ids": question_ids, "pass_percentage": pass_percentage,
         })
         return ActionResult(False, error) if error else ActionResult(True, (data or {}).get("message", ""))
 
@@ -458,7 +458,7 @@ class RemoteCompanyRecruitmentAdapter(CompanyRecruitmentAdapter, RemoteSessionAd
                     assessment_title=str(row["exam_title"]), score=row.get("score"),
                     max_score=row.get("max_score"), status=str(row["status"]),
                     submitted_at=str(row.get("submitted_at") or ""),
-                    exam_id=exam.id, invitation_id=int(row["invitation_id"]),
+                    exam_id=exam.id, invitation_id=int(row["invitation_id"]), pass_percentage=int(row.get("pass_percentage", 70)),
                 ) for row in (data or {}).get("submissions", [])
             )
         return ListResult(True, tuple(results))
@@ -529,6 +529,7 @@ class RemoteCandidateAssessmentAdapter(RemoteSessionAdapter):
             duration_minutes=int(raw.get("duration_minutes") or 60),
             questions=questions,
             session_id=raw.get("session_id"),
+            remaining_seconds=raw.get("remaining_seconds"),
         )
         return ExamLoadResult(True, exam)
 
@@ -567,6 +568,7 @@ class RemoteCandidateAssessmentAdapter(RemoteSessionAdapter):
             status=str(raw.get("status") or ""),
             submitted_at=str(raw.get("submitted_at") or ""),
             message="" if raw.get("released") else "Kết quả chưa được công bố.",
+            pass_percentage=int(raw.get("pass_percentage", 70)),
             breakdown=tuple((row["kind"], float(row["score"]), float(row["max_score"]))
                             for row in raw.get("breakdown", []) if row.get("score") is not None),
         )
@@ -1142,11 +1144,15 @@ class RemoteInterviewAdapter(RemoteSessionAdapter):
 
 
 class RemoteCertificateAdapter(RemoteSessionAdapter):
+    def list_eligible(self):
+        return self._send("CERTIFICATE_ELIGIBLE")
+
+
     def get_permissions(self):
         from client.views.extended_workflow_contracts import CertificatePermissions
         role = DesktopTcpSession.instance().get_user().get("role")
         return CertificatePermissions(
-            can_issue=role in {"company", "expert", "admin"},
+            can_issue=role == "admin",
             can_verify=True,
         )
 
@@ -1199,11 +1205,11 @@ class RemoteCertificateAdapter(RemoteSessionAdapter):
         )
         return CertificateVerification(True, entry)
 
-    def revoke_certificate(self, certificate_id):
+    def revoke_certificate(self, certificate_id, reason=""):
         from client.views.extended_workflow_contracts import WorkflowActionResult
         data, error = self._send(
             "CERTIFICATE_REVOKE_BY_ID",
-            {"certificate_id": certificate_id},
+            {"certificate_id": certificate_id, "reason": reason},
         )
         return WorkflowActionResult(False, error) if error else WorkflowActionResult(True, (data or {}).get("message", ""))
 

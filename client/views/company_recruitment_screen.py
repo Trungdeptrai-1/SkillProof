@@ -327,7 +327,13 @@ class CompanyRecruitmentScreen(QWidget):
         self._assessment_skill.addItem("Không gắn kỹ năng", None)
         form.addRow("Tên bài thi *", self._assessment_title)
         form.addRow("Mô tả", self._assessment_description)
-        form.addRow("Thời lượng", self._assessment_duration)
+        form.addRow("Thời lượng (phút)", self._assessment_duration)
+        self._pass_percentage = QSpinBox()
+        self._pass_percentage.setRange(1, 100)
+        self._pass_percentage.setValue(70)
+        self._pass_percentage.setSuffix("%")
+        if self._bank_mode:
+            form.addRow("Ngưỡng đạt", self._pass_percentage)
         form.addRow("Kỹ năng", self._assessment_skill)
         self._question_author = QComboBox()
         self._question_author_status = StatusBanner(tab)
@@ -916,6 +922,8 @@ class CompanyRecruitmentScreen(QWidget):
                 if result.max_score is not None and result.max_score > 0
                 else f"{result.score:g}"
             )
+            if result.status == "released" and result.score is not None and result.max_score:
+                score += (" · Đạt" if result.score * 100 >= result.max_score * result.pass_percentage else " · Không đạt")
             values = (
                 result.candidate_name,
                 result.position_title,
@@ -1173,6 +1181,7 @@ class CompanyRecruitmentScreen(QWidget):
                 title, self._assessment_description.toPlainText().strip(),
                 self._assessment_duration.value(), self._assessment_skill.currentData(), expert_id,
                 [item.data(Qt.ItemDataRole.UserRole) for item in selected],
+                pass_percentage=self._pass_percentage.value(),
             )
             if not result.success:
                 self._status.set_status(result.message, "error")

@@ -679,16 +679,18 @@ def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_stat
     window._show_dashboard(user)
     dashboard = window._dashboard
 
+    assert not any(
+        button.text().strip().endswith("Bài tự luận & Coding")
+        for button in dashboard.findChildren(QPushButton)
+    )
     assessment_button = next(
         button
         for button in dashboard.findChildren(QPushButton)
-        if button.text().strip().endswith("Bài tự luận & Coding")
+        if button.text().strip().endswith("Lời mời làm bài")
     )
     assessment_button.click()
-    assert window._stack.currentWidget() is window._candidate_special_assessments
-    assert window._candidate_specialized_assessment_controller is not None
-    assert window._candidate_special_assessments._assignments_table.rowCount() == 0
-    window._candidate_special_assessments._back_button.click()
+    assert window._stack.currentWidget() is window._candidate_assessments
+    window._candidate_assessments._back_button.click()
     assert window._stack.currentWidget() is dashboard
 
     assert not any(

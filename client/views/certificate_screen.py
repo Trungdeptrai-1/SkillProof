@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QInputDialog,
     QMessageBox,
     QPushButton,
     QScrollArea,
@@ -150,8 +151,7 @@ class CertificateScreen(QWidget):
         i_title.setStyleSheet("font-size:13px;font-weight:600;color:#132D4D;")
         issue_lay.addWidget(i_title)
         i_note = QLabel(
-            "Nhập ID ứng viên và kỹ năng. Tra cứu ID trong trang "
-            "Quản lý người dùng và Danh mục kỹ năng."
+            "Chọn ứng viên đã đạt bài đánh giá và kỹ năng tương ứng. Điểm lấy từ kết quả công bố."
         )
         i_note.setWordWrap(True)
         i_note.setStyleSheet("font-size:11px;color:#66768B;")
@@ -160,6 +160,8 @@ class CertificateScreen(QWidget):
         issue_form.setSpacing(6)
         self._user_id = QComboBox()
         self._user_id.addItem("Chọn ứng viên", 0)
+        self._eligible = None
+        self._user_id.currentIndexChanged.connect(self._refresh_eligible_skills)
         self._user_id.setToolTip("Chọn ứng viên có trong danh sách.")
         self._skill_id = QComboBox()
         self._skill_id.addItem("Chọn kỹ năng", 0)
@@ -232,6 +234,20 @@ class CertificateScreen(QWidget):
         )
         self._revoke_button.setVisible(self._role == "admin")
         self._revoke_button.setEnabled(False)
+        if permissions.can_issue and callable(getattr(self._controller, "list_eligible", None)):
+            data, error = self._controller.list_eligible()
+            self._eligible = (data or {}).get("eligible", [])
+            self._user_id.blockSignals(True)
+            self._user_id.clear()
+            self._user_id.addItem("Chọn ứng viên đủ điều kiện", 0)
+            names = {row["user_id"]: row["subject_name"] for row in self._eligible}
+            for uid, name in names.items():
+                self._user_id.addItem(name, uid)
+            self._user_id.blockSignals(False)
+            self._refresh_eligible_skills()
+            if error:
+                self._status.set_status(error, "error")
+                return
         self._status.set_status("Đang tải chứng chỉ...", "loading")
         result = self._controller.list_certificates()
         self._table.setRowCount(0)
@@ -266,6 +282,15 @@ class CertificateScreen(QWidget):
             "info" if result.items else "empty",
         )
         self._revoke_button.setEnabled(False)
+
+    def _refresh_eligible_skills(self, *_):
+        if self._eligible is None:
+            return
+        self._skill_id.clear()
+        self._skill_id.addItem("Chọn kỹ năng", 0)
+        for row in self._eligible:
+            if row["user_id"] == self._user_id.currentData():
+                self._skill_id.addItem(f'{row["skill_name"]} ({row["score"]:g}/100)', row["skill_id"])
 
     def _set_management_enabled(self, can_issue: bool, can_verify: bool) -> None:
         self._issue_panel.setVisible(can_issue)
@@ -376,7 +401,13 @@ class CertificateScreen(QWidget):
         )
         if confirmation != QMessageBox.StandardButton.Yes:
             return
-        result = self._controller.revoke_certificate(certificate_id)
+        if callable(getattr(self._controller, "list_eligible", None)):
+            reason, ok = QInputDialog.getText(self, "Lý do thu hồi", "Nhập lý do thu hồi chứng chỉ:")
+            if not ok or not reason.strip():
+                return
+            result = self._controller.revoke_certificate(certificate_id, reason.strip())
+        else:
+            result = self._controller.revoke_certificate(certificate_id)
         self._status.set_status(
             result.message or (
                 "Đã thu hồi chứng chỉ."

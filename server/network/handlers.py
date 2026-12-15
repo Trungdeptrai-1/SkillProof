@@ -671,6 +671,8 @@ def handle_manual_action(
             if row is None:
                 return {}, "Bài không thuộc quyền chấm hoặc đã công bố."
             if action == "MANUAL_SAVE_GRADE":
+                if session.role != "expert":
+                    return {}, "Chỉ chuyên gia được phân công mới chấm tự luận/Coding."
                 try:
                     graded = repo.grade_exam_answer(row["company_id"], session.user_id,
                         row["exam_session_id"], row["question_id"], score=payload.get("score"),
@@ -818,93 +820,74 @@ def handle_certificate_action(
     if session is None:
         return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
     try:
+        from server.models.recruitment_repository import RecruitmentRepository
+        repo = RecruitmentRepository(connection)
+        # Only released exam results that meet the paper threshold qualify.
+        eligible_sql = """SELECT a.user_id, a.skill_id, a.score, a.id,
+                    u.full_name AS subject_name, sk.name AS skill_name
+              FROM assessments a JOIN users u ON u.id=a.user_id
+              JOIN skills sk ON sk.id=a.skill_id
+              JOIN exam_sessions es ON es.id=a.source_exam_session_id AND es.candidate_id=a.user_id
+              JOIN exam_papers ep ON ep.id=es.exam_paper_id AND ep.skill_id=a.skill_id
+              JOIN recruitment_submissions rs ON rs.exam_session_id=es.id
+              WHERE a.status='approved' AND rs.status='released'
+                AND u.role='candidate' AND u.is_active=1 AND COALESCE(u.is_deleted,0)=0
+                AND sk.is_active=1 AND es.max_score>0
+                AND es.total_score*100 >= ep.pass_percentage*es.max_score
+                AND NOT EXISTS (SELECT 1 FROM certificates c WHERE c.user_id=a.user_id AND c.skill_id=a.skill_id)"""
+        if action == "CERTIFICATE_ELIGIBLE":
+            if session.role != "admin":
+                return {}, "Chỉ quản trị viên được cấp chứng chỉ."
+            rows = connection.execute(eligible_sql + " ORDER BY a.id DESC").fetchall()
+            unique = {}
+            for row in rows:
+                unique.setdefault((row["user_id"], row["skill_id"]), dict(row))
+            return {"eligible": list(unique.values())}, None
         if action == "CERTIFICATE_VERIFY":
             code = str(payload.get("cert_code") or "").strip()
-            if not code:
-                return {}, "Mã chứng chỉ không được để trống."
             row = connection.execute(
-                """
-                SELECT c.*,u.full_name AS subject_name,s.name AS skill_name
-                FROM certificates c
-                JOIN users u ON u.id=c.user_id
-                JOIN skills s ON s.id=c.skill_id
-                WHERE c.cert_code=?
-                """,
-                (code,),
+                """SELECT c.*,u.full_name AS subject_name,s.name AS skill_name
+                   FROM certificates c JOIN users u ON u.id=c.user_id
+                   JOIN skills s ON s.id=c.skill_id WHERE c.cert_code=?""", (code,)
             ).fetchone()
             if row is None:
                 return {}, "Không tìm thấy chứng chỉ."
-            return {"certificate": _safe_dict(row)}, None
+            entry = dict(row)
+            if entry["status"] == "active" and entry["expires_at"]:
+                from datetime import datetime
+                expiration = datetime.fromisoformat(entry["expires_at"])
+                if datetime.now(expiration.tzinfo) >= expiration:
+                    entry["status"] = "expired"
+            return {"certificate": entry}, None
         if action == "CERTIFICATE_LIST":
-            if session.role == "candidate":
-                rows = connection.execute(
-                    """
-                    SELECT c.*,u.full_name AS subject_name,s.name AS skill_name
-                    FROM certificates c
-                    JOIN users u ON u.id=c.user_id
-                    JOIN skills s ON s.id=c.skill_id
-                    WHERE c.user_id=? ORDER BY c.issued_at DESC
-                    """,
-                    (session.user_id,),
-                ).fetchall()
-            elif session.role in ("company", "expert", "admin"):
-                rows = connection.execute(
-                    """
-                    SELECT c.*,u.full_name AS subject_name,s.name AS skill_name
-                    FROM certificates c
-                    JOIN users u ON u.id=c.user_id
-                    JOIN skills s ON s.id=c.skill_id
-                    ORDER BY c.issued_at DESC
-                    """,
-                ).fetchall()
-            else:
+            if session.role not in ("candidate", "admin", "company", "expert"):
                 return {}, "Vai trò này không được xem chứng chỉ."
-            return {"certificates": _rows_to_list(rows)}, None
-        if action == "CERTIFICATE_REVOKE_BY_ID":
-            if session.role not in ("company", "expert", "admin"):
-                return {}, "Vai trò này không được thu hồi chứng chỉ."
-            certificate_id = payload.get("certificate_id")
-            if not isinstance(certificate_id, int) or isinstance(certificate_id, bool):
-                return {}, "certificate_id không hợp lệ."
-            cursor = connection.execute(
-                "UPDATE certificates SET status='revoked' WHERE id=?",
-                (certificate_id,),
-            )
-            if cursor.rowcount == 0:
-                return {}, "Không tìm thấy chứng chỉ."
-            connection.commit()
-            return {"message": "Đã thu hồi chứng chỉ."}, None
-        if action in ("CERTIFICATE_ISSUE", "CERTIFICATE_REVOKE"):
-            if session.role not in ("company", "expert", "admin"):
-                return {}, "Vai trò này không được cấp hoặc thu hồi chứng chỉ."
-            user_id = payload.get("user_id")
-            skill_id = payload.get("skill_id")
-            if not isinstance(user_id, int) or isinstance(user_id, bool):
-                return {}, "user_id không hợp lệ."
-            if not isinstance(skill_id, int) or isinstance(skill_id, bool):
-                return {}, "skill_id không hợp lệ."
+            return {"certificates": repo.list_certificates_for_viewer(session.user_id, session.role)}, None
+        if action == "CERTIFICATE_ISSUE":
+            if session.role != "admin":
+                return {}, "Chỉ quản trị viên được cấp chứng chỉ."
+            user_id, skill_id = payload.get("user_id"), payload.get("skill_id")
+            if type(user_id) is not int or type(skill_id) is not int:
+                return {}, "Ứng viên hoặc kỹ năng không hợp lệ."
+            eligible = connection.execute(eligible_sql + " AND a.user_id=? AND a.skill_id=? ORDER BY a.id DESC LIMIT 1", (user_id, skill_id)).fetchone()
+            if eligible is None:
+                return {}, "Ứng viên chưa đạt đánh giá đã công bố hoặc đã có chứng chỉ."
+            cert = repo.issue_certificate(user_id, skill_id, score=eligible["score"])
+            return ({"cert_code": cert.cert_code, "message": "Đã cấp chứng chỉ từ kết quả đánh giá."}, None) if cert else ({}, "Không thể cấp chứng chỉ.")
+        if action in ("CERTIFICATE_REVOKE_BY_ID", "CERTIFICATE_REVOKE"):
+            if session.role != "admin":
+                return {}, "Chỉ quản trị viên được thu hồi chứng chỉ."
+            reason = payload.get("reason")
+            if not isinstance(reason, str) or not reason.strip() or len(reason)>500:
+                return {}, "Nhập lý do thu hồi chứng chỉ (tối đa 500 ký tự)."
+            cert_id = payload.get("certificate_id")
             if action == "CERTIFICATE_REVOKE":
-                cursor = connection.execute(
-                    "UPDATE certificates SET status='revoked' WHERE user_id=? AND skill_id=?",
-                    (user_id, skill_id),
-                )
-                if cursor.rowcount == 0:
-                    return {}, "Không tìm thấy chứng chỉ."
-                connection.commit()
-                return {"message": "Đã thu hồi chứng chỉ."}, None
-            import secrets
-            code = f"SP-{secrets.token_hex(6).upper()}"
-            cursor = connection.execute(
-                """
-                INSERT INTO certificates(user_id,skill_id,status,cert_code,score)
-                VALUES(?,?,'active',?,?)
-                ON CONFLICT(user_id,skill_id) DO UPDATE SET
-                    status='active',cert_code=excluded.cert_code,score=excluded.score
-                """,
-                (user_id, skill_id, code, payload.get("score")),
-            )
-            connection.commit()
-            return {"cert_code": code, "message": "Đã cấp chứng chỉ."}, None
+                row = connection.execute("SELECT id FROM certificates WHERE user_id=? AND skill_id=?", (payload.get("user_id"), payload.get("skill_id"))).fetchone()
+                cert_id = row["id"] if row else None
+            if type(cert_id) is not int:
+                return {}, "Mã chứng chỉ không hợp lệ."
+            cert = repo.revoke_certificate(cert_id, session.user_id, reason)
+            return ({"message":"Đã thu hồi chứng chỉ."}, None) if cert else ({}, "Chứng chỉ không tồn tại hoặc không còn hiệu lực.")
     except sqlite3.Error as exc:
         logger.error("%s: lỗi SQLite: %s", action, exc)
         return {}, "Lỗi cơ sở dữ liệu trên máy chủ."
@@ -1024,6 +1007,9 @@ def handle_exam_action(
             if not started.success:
                 return {}, started.message
             result = service.list_questions(session_id)
+            if result.status == ExamResult.EXAM_EXPIRED:
+                data, error = handle_exam_action("EXAM_SUBMIT", {**payload, "session_id": session_id}, connection=connection)
+                return {}, error or "Đã hết giờ; hệ thống đã nộp các đáp án đã lưu. Xem lại kết quả."
             if not result.success:
                 return {}, result.message
             exam = repo.get_candidate_invitation(invitation_id, session.user_id)
@@ -1039,7 +1025,12 @@ def handle_exam_action(
                  "public_cases": repo.list_public_coding_test_cases(session_id, session.user_id, q["id"]) or [] if q.get("question_type") == "coding" else []}
                 for q in result.questions
             ]
-            return {"exam": {"invitation_id": invitation_id, "session_id": session_id,
+            from datetime import datetime
+            current = repo.get_candidate_session(session_id, session.user_id)
+            start = datetime.fromisoformat(current["started_at"])
+            import math
+            remaining = max(0, math.ceil(current["duration_min"]*60 - (datetime.now(start.tzinfo)-start).total_seconds()))
+            return {"exam": {"remaining_seconds": remaining, "invitation_id": invitation_id, "session_id": session_id,
                              "title": exam.get("exam_title") or exam.get("title") or "",
                              "duration_minutes": exam["duration_min"], "questions": questions}}, None
         if action in ("EXAM_SAVE_ANSWER", "EXAM_SAVE_WRITTEN", "EXAM_SUBMIT", "EXAM_RESULT"):
@@ -1054,6 +1045,10 @@ def handle_exam_action(
                 if invitation is None:
                     return {}, "Không tìm thấy lời mời thuộc ứng viên."
                 session_id = invitation.get("exam_session_id")
+            if action in ("EXAM_SAVE_ANSWER", "EXAM_SAVE_WRITTEN") and service._valid_id(session_id):
+                proctor = repo.get_exam_proctoring_session(session_id, session.user_id)
+                if proctor is not None and proctor.status != "active":
+                    return {}, "Mở lại bài thi để tiếp tục giám sát trước khi lưu."
             if action == "EXAM_SAVE_ANSWER":
                 result = service.save_answer(session_id, payload.get("question_id"), payload.get("selected_option_id"))
                 return ({"message": result.message}, None) if result.success else ({}, result.message)
@@ -1103,7 +1098,8 @@ def handle_exam_action(
                    FROM exam_answers ea JOIN question_bank qb ON qb.id=ea.question_id
                    WHERE ea.exam_session_id=? GROUP BY qb.question_type""", (session_id,),
             ).fetchall()
-            return {"result": {**result.result, "session_id": session_id, "status": "released",
+            threshold = connection.execute("SELECT ep.pass_percentage FROM exam_sessions es JOIN exam_papers ep ON ep.id=es.exam_paper_id WHERE es.id=?", (session_id,)).fetchone()["pass_percentage"]
+            return {"result": {**result.result, "pass_percentage": threshold, "session_id": session_id, "status": "released",
                                "released": True, "breakdown": _rows_to_list(breakdown)}}, None
     except sqlite3.Error as exc:
         logger.error("%s: lỗi SQLite: %s", action, exc)
@@ -1211,29 +1207,38 @@ def handle_collaboration_action(
                     "CONTRACT_COMPLETE":"completed",
                     "CONTRACT_TERMINATE":"terminated",
                 }[action]
-                cursor = connection.execute(
-                    "UPDATE company_expert_contracts SET status=? WHERE id=? AND company_id=?",
-                    (status,contract_id,session.user_id),
-                )
-                if cursor.rowcount == 0:
-                    return {}, "Không tìm thấy hợp đồng thuộc doanh nghiệp."
-                connection.commit()
+                previous = "pending_expert" if action == "CONTRACT_CANCEL" else "active"
+                if action == "CONTRACT_COMPLETE" and connection.execute(
+                    "SELECT 1 FROM tasks WHERE contract_id=? AND company_id=? AND status IN ('pending','in_progress')",
+                    (contract_id, session.user_id),
+                ).fetchone():
+                    return {}, "Còn nhiệm vụ chưa hoàn thành."
+                with connection:
+                    cursor = connection.execute(
+                        "UPDATE company_expert_contracts SET status=? WHERE id=? AND company_id=? AND status=?",
+                        (status,contract_id,session.user_id,previous),
+                    )
+                    if cursor.rowcount == 0:
+                        return {}, "Không thể chuyển trạng thái hợp đồng này."
+                    if action == "CONTRACT_TERMINATE":
+                        connection.execute("UPDATE tasks SET status='cancelled' WHERE contract_id=? AND status IN ('pending','in_progress')", (contract_id,))
                 return {"message":"Đã cập nhật hợp đồng."},None
         if action.startswith("TASK_"):
             if session.role not in ("company", "expert"):
                 return {}, "Vai trò này không được phép quản lý nhiệm vụ."
             if action == "TASK_LIST":
-                if session.role == "company":
-                    rows = connection.execute(
-                        "SELECT * FROM tasks WHERE company_id=? ORDER BY id DESC",
-                        (session.user_id,),
-                    ).fetchall()
-                else:
-                    rows = connection.execute(
-                        "SELECT * FROM tasks WHERE expert_id=? ORDER BY id DESC",
-                        (session.user_id,),
-                    ).fetchall()
-                return {"tasks": _rows_to_list(rows)}, None
+                owner = "company_id" if session.role == "company" else "expert_id"
+                sql = f"""SELECT t.*, c.full_name AS company_name, e.full_name AS expert_title
+                          FROM tasks t JOIN users c ON c.id=t.company_id
+                          JOIN users e ON e.id=t.expert_id WHERE t.{owner}=?"""
+                params = [session.user_id]
+                if payload.get("status"):
+                    sql += " AND t.status=?"
+                    params.append(payload["status"])
+                if payload.get("contract_id") is not None:
+                    sql += " AND t.contract_id=?"
+                    params.append(payload["contract_id"])
+                return {"tasks": _rows_to_list(connection.execute(sql+" ORDER BY t.id DESC", params).fetchall())}, None
             if action == "TASK_CREATE" and session.role == "company":
                 contract_id = payload.get("contract_id")
                 title = str(payload.get("title") or "").strip()
@@ -1245,10 +1250,21 @@ def handle_collaboration_action(
                 ).fetchone()
                 if contract is None:
                     return {}, "Không tìm thấy hợp đồng thuộc doanh nghiệp."
+                exam_id, interview_id = payload.get("exam_session_id"), payload.get("interview_id")
+                if exam_id is not None and (type(exam_id) is not int or not connection.execute(
+                    "SELECT 1 FROM exam_sessions WHERE id=? AND company_id=?", (exam_id, session.user_id)
+                ).fetchone()):
+                    return {}, "Phiên thi không thuộc doanh nghiệp."
+                if interview_id is not None and (type(interview_id) is not int or not connection.execute(
+                    """SELECT 1 FROM interviews i JOIN interview_participants ip ON ip.interview_id=i.id
+                       WHERE i.id=? AND i.company_id=? AND ip.expert_id=?""",
+                    (interview_id, session.user_id, contract["expert_id"])
+                ).fetchone()):
+                    return {}, "Lịch phỏng vấn không thuộc doanh nghiệp hoặc chuyên gia chưa được phân công."
                 cursor = connection.execute(
                     """
-                    INSERT INTO tasks(company_id,expert_id,contract_id,title,task_type,description,priority,due_at,status)
-                    VALUES(?,?,?,?,?,?,?,?, 'pending')
+                    INSERT INTO tasks(company_id,expert_id,contract_id,title,task_type,description,priority,due_at,exam_session_id,interview_id,status)
+                    VALUES(?,?,?,?,?,?,?,?,?,?, 'pending')
                     """,
                     (
                         session.user_id,
@@ -1258,7 +1274,8 @@ def handle_collaboration_action(
                         str(payload.get("task_type") or "review"),
                         str(payload.get("description") or "").strip(),
                         str(payload.get("priority") or "normal"),
-                        str(payload.get("due_at") or "").strip(),
+                        str(payload.get("due_at") or "").strip() or None,
+                        exam_id, interview_id,
                     ),
                 )
                 connection.commit()
@@ -1272,18 +1289,20 @@ def handle_collaboration_action(
                     "TASK_COMPLETE": "completed",
                     "TASK_CANCEL": "cancelled",
                 }[action]
-                if session.role == "company":
-                    cursor = connection.execute(
-                        "UPDATE tasks SET status=? WHERE id=? AND company_id=?",
-                        (status, task_id, session.user_id),
-                    )
-                else:
-                    cursor = connection.execute(
-                        "UPDATE tasks SET status=? WHERE id=? AND expert_id=?",
-                        (status, task_id, session.user_id),
-                    )
+                if action != "TASK_CANCEL" and session.role != "expert":
+                    return {}, "Chỉ chuyên gia được nhận và hoàn thành nhiệm vụ."
+                owner = "company_id" if session.role == "company" else "expert_id"
+                allowed = {"TASK_START": ("pending",), "TASK_COMPLETE": ("in_progress",),
+                           "TASK_CANCEL": ("pending", "in_progress")}[action]
+                placeholders = ",".join("?" for _ in allowed)
+                cursor = connection.execute(
+                    f"""UPDATE tasks SET status=?, completed_at=CASE WHEN ?='completed'
+                         THEN datetime('now','localtime') ELSE completed_at END
+                         WHERE id=? AND {owner}=? AND status IN ({placeholders})""",
+                    (status,status,task_id,session.user_id,*allowed),
+                )
                 if cursor.rowcount == 0:
-                    return {}, "Không tìm thấy nhiệm vụ thuộc phiên của bạn."
+                    return {}, "Nhiệm vụ không thuộc phiên hoặc không thể chuyển trạng thái."
                 connection.commit()
                 return {"message": "Đã cập nhật nhiệm vụ."}, None
     except sqlite3.Error as exc:
@@ -1598,7 +1617,7 @@ def handle_marketplace_action(
                 return {}, "Chỉ lên lịch cho hồ sơ đang đánh giá."
             candidate_id = application["candidate_id"]
             if not repo.has_released_assessment(session.user_id, application["job_posting_id"], candidate_id):
-                return {}, "Kết quả bài thi của hồ sơ này chưa được công bố."
+                return {}, "Hồ sơ chưa có kết quả thi đạt yêu cầu và đã công bố."
             for eid in experts:
                 if not connection.execute(
                     """SELECT 1 FROM company_expert_contracts c JOIN users u ON u.id=c.expert_id

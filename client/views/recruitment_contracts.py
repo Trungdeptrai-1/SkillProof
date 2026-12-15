@@ -84,6 +84,7 @@ class AssessmentResultRow:
     submitted_at: str
     exam_id: int = 0
     invitation_id: int = 0
+    pass_percentage: int = 70
 
 
 @dataclass(frozen=True)
@@ -124,6 +125,7 @@ class ExamDetails:
     duration_minutes: int
     questions: tuple[ExamQuestion, ...]
     session_id: int | None = None
+    remaining_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -135,6 +137,7 @@ class CandidateResult:
     submitted_at: str = ""
     message: str = ""
     breakdown: tuple[tuple[str, float, float], ...] = ()
+    pass_percentage: int = 70
 
 
 @dataclass(frozen=True)

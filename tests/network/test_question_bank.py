@@ -4,14 +4,14 @@ from server.database.schema import create_all_tables
 from server.network import handlers
 
 
-def test_expert_bank_reused_by_company_and_mixed_exam_released():
+def _workflow(low_score=False, expired=False):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     create_all_tables(conn)
     tokens, ids = {}, {}
     try:
-        for name, role in (("company", "company"), ("expert", "expert"), ("candidate", "candidate"), ("other", "expert"), ("other_company", "company"), ("other_candidate", "candidate")):
+        for name, role in (("company", "company"), ("expert", "expert"), ("candidate", "candidate"), ("other", "expert"), ("other_company", "company"), ("other_candidate", "candidate"), ("admin", "admin")):
             uid = conn.execute(
                 "INSERT INTO users(username,email,password,full_name,role,is_active) VALUES(?,?,?,?,?,1)",
                 (name, name + "@bank.test", "unused", name, role),
@@ -30,6 +30,8 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
                 data, error = handlers.handle_exam_action(action, payload, connection=conn)
             elif action.startswith("MONITOR_"):
                 data, error = handlers.handle_monitor_action(action, payload, connection=conn)
+            elif action.startswith("CERTIFICATE_"):
+                data, error = handlers.handle_certificate_action(action, payload, connection=conn)
             elif action.startswith("MARKETPLACE_"):
                 data, error = handlers.handle_marketplace_action(action, payload, connection=conn)
             elif action == "UPDATE_INTERVIEW_STATUS":
@@ -57,7 +59,7 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
         assert all("options" not in q and "reference_answer" not in q for q in bank)
         call("company", "EXAM_BANK_LIST", True, skill_id=skill, expert_id=ids["other"])
         question_ids = [q["id"] for q in bank]
-        args = dict(skill_id=skill, expert_id=ids["expert"], duration_min=30, title="Exam from bank")
+        args = dict(skill_id=skill, expert_id=ids["expert"], duration_min=30, title="Exam from bank", pass_percentage=80)
         call("company", "EXAM_BANK_CREATE_PAPER", True, **args, question_ids=question_ids[:1])
         assert conn.execute("SELECT COUNT(*) FROM exam_papers").fetchone()[0] == 0
         exam = call("company", "EXAM_BANK_CREATE_PAPER", **args, question_ids=question_ids)["exam_id"]
@@ -73,6 +75,16 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
         opened = call("candidate", "EXAM_OPEN", invitation_id=invitation)["exam"]
         mcq, essay, coding = opened["questions"]
         sid = opened["session_id"]
+        assert 0 < opened["remaining_seconds"] <= 1800
+        if expired:
+            call("candidate", "EXAM_SAVE_ANSWER", invitation_id=invitation, question_id=mcq["id"], selected_option_id=mcq["options"][2]["id"])
+            conn.execute("UPDATE exam_sessions SET started_at=datetime('now','localtime','-31 minutes') WHERE id=?", (sid,))
+            conn.commit()
+            call("candidate", "EXAM_SAVE_WRITTEN", True, invitation_id=invitation, question_id=essay["id"], answer="Too late")
+            call("candidate", "EXAM_OPEN", True, invitation_id=invitation)
+            assert conn.execute("SELECT status FROM exam_sessions WHERE id=?", (sid,)).fetchone()[0] == "completed"
+            assert not call("candidate", "EXAM_RESULT", invitation_id=invitation)["result"]["released"]
+            return
         active = call("candidate", "MONITOR_GET_ACTIVE", session_id=sid)["session"]
         assert active["id"] == sid and 0 < active["remaining_seconds"] <= 1800
         assert call("other_candidate", "MONITOR_GET_ACTIVE", session_id=sid)["session"] is None
@@ -101,11 +113,32 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
         call("candidate", "MONITOR_STOP", session_id=sid)
         rows = call("expert", "MANUAL_LIST_GRADING")["submissions"]
         assert len(rows) == 2
-        call("expert", "MANUAL_SAVE_GRADE", submission_id=rows[0]["id"], score=3)
+        call("admin", "CERTIFICATE_ISSUE", True, user_id=ids["candidate"], skill_id=skill)
+        call("company", "MANUAL_SAVE_GRADE", True, submission_id=rows[0]["id"], score=3)
+        call("expert", "MANUAL_SAVE_GRADE", submission_id=rows[0]["id"], score=0 if low_score else 3)
         assert call("candidate", "EXAM_RESULT", invitation_id=invitation)["result"]["released"] is False
-        call("expert", "MANUAL_SAVE_GRADE", submission_id=rows[1]["id"], score=4)
+        call("expert", "MANUAL_SAVE_GRADE", submission_id=rows[1]["id"], score=0 if low_score else 4)
         result = call("candidate", "EXAM_RESULT", invitation_id=invitation)["result"]
+        assert result["pass_percentage"] == 80
+        if low_score:
+            assert result["score"] == 3 and result["released"] is True
+            assert call("admin", "CERTIFICATE_ELIGIBLE")["eligible"] == []
+            call("admin", "CERTIFICATE_ISSUE", True, user_id=ids["candidate"], skill_id=skill)
+            call("company", "MARKETPLACE_SCHEDULE_APPLICATION_INTERVIEW", True, **schedule)
+            return
         assert result["score"] == result["max_score"] == 10
+        eligible = call("admin", "CERTIFICATE_ELIGIBLE")["eligible"]
+        assert len(eligible) == 1 and eligible[0]["user_id"] == ids["candidate"]
+        call("expert", "CERTIFICATE_ISSUE", True, user_id=ids["candidate"], skill_id=skill)
+        code = call("admin", "CERTIFICATE_ISSUE", user_id=ids["candidate"], skill_id=skill, score=1)["cert_code"]
+        cert = call("candidate", "CERTIFICATE_VERIFY", cert_code=code)["certificate"]
+        assert cert["score"] == 100
+        assert len(call("candidate", "CERTIFICATE_LIST")["certificates"]) == 1
+        call("expert", "CERTIFICATE_REVOKE_BY_ID", True, certificate_id=cert["id"], reason="test")
+        call("admin", "CERTIFICATE_REVOKE_BY_ID", True, certificate_id=cert["id"])
+        call("admin", "CERTIFICATE_REVOKE_BY_ID", certificate_id=cert["id"], reason="test")
+        assert call("company", "CERTIFICATE_VERIFY", cert_code=code)["certificate"]["status"] == "revoked"
+        call("admin", "CERTIFICATE_ISSUE", True, user_id=ids["candidate"], skill_id=skill)
         assert result["released"] is True
         assert {r["kind"]: r["score"] for r in result["breakdown"]} == {"multiple_choice": 3, "essay": 3, "coding": 4}
         # Historic clients left completed assessments in shortlisted. Reuse the exact result.
@@ -142,3 +175,15 @@ def test_expert_bank_reused_by_company_and_mixed_exam_released():
             handlers._sessions.destroy_session(token)
         conn.close()
 
+
+
+def test_expert_bank_reused_by_company_and_mixed_exam_released():
+    _workflow()
+
+
+def test_failed_exam_cannot_schedule_interview_or_earn_certificate():
+    _workflow(low_score=True)
+
+
+def test_expired_exam_finalizes_saved_answers_on_reopen():
+    _workflow(expired=True)
