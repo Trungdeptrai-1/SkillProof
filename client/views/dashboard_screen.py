@@ -59,7 +59,7 @@ ROLE_CONFIG: dict[str, dict] = {
         "accent": "#00695C",
     },
     "candidate": {
-        "title":       "Không gian ứng viên",
+        "title":       "Tổng quan ứng tuyển",
         "description": "Khám phá công việc, theo dõi ứng tuyển và phát triển năng lực.",
         "features": [
             ("01", "Hồ sơ cá nhân",         "Cập nhật thông tin và kỹ năng"),
@@ -88,7 +88,7 @@ ROLE_CONFIG: dict[str, dict] = {
         "accent": "#4527A0",
     },
     "expert": {
-        "title":       "Không gian chuyên gia",
+        "title":       "Tổng quan chuyên môn",
         "description": "Đánh giá năng lực ứng viên và cấp chứng nhận chuyên môn.",
         "features": [
             ("01", "Hồ sơ chuyên gia",      "Cập nhật thông tin chuyên môn"),

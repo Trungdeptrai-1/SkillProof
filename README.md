@@ -53,17 +53,25 @@ pip install -r requirements.txt
 
 ---
 
-## Chạy ứng dụng
+## Chạy ứng dụng (Client–Server)
 
-```bash
-python main.py
+Chạy Server trong một terminal, sau đó mở Client trong terminal khác tại thư mục dự án.
+
+```powershell
+# Terminal 1 — ví dụ dùng cơ sở dữ liệu demo đã chuẩn bị
+$env:SKILLPROOF_DB_PATH="demo\team\skillproof_team.db"
+py -3.13 -m server.network.tcp_server --host 127.0.0.1 --port 5055
 ```
 
-**Lần đầu chạy:** Ứng dụng sẽ hiển thị màn hình **Thiết lập Admin** để tạo tài khoản quản trị viên.  
-Nhập họ tên, email và mật khẩu mạnh (≥8 ký tự, có chữ hoa và số).  
-Mật khẩu được mã hóa bằng **PBKDF2-SHA256** với salt ngẫu nhiên — không hardcode.
+```powershell
+# Terminal 2 — Client
+py -3.13 main.py
+```
 
----
+Nhập IP/port tương ứng trên màn hình đăng nhập. SQLite do Server quản lý;
+Client sử dụng TCP. Khi chạy nhiều máy trong LAN, Server có thể bind
+`0.0.0.0` và Client nhập IP LAN thật của máy Server. Chỉ dùng trên mạng
+kiểm thử tin cậy; giao thức chưa triển khai TLS.
 
 ## Chạy kiểm thử
 
@@ -85,39 +93,26 @@ For verified demo flows and current feature limitations, see
 
 ---
 
-## Kiến trúc MVC hiện tại
-
-SkillProof là ứng dụng desktop một tiến trình. `server/` là tầng ứng dụng và
-dữ liệu, **không** phải web server; `client/` là giao diện PySide6. Một số
-màn hình và service tương thích cũ vẫn ở `app/`, còn luồng xác thực, đăng ký,
-dashboard và hồ sơ Candidate dùng các module canonical trong `client/` và
-`server/`.
+## Kiến trúc Client–Server kết hợp MVC
 
 ```text
-main.py → MainWindow → View (client/views or app/ui/screens)
-                         → Controller (server/controllers)
-                         → Service (server/services or app/services)
-                         → Model / Database → SQLite
+PySide6 View → Remote Adapter → DesktopTcpSession → TCPClient
+                    TCP JSON / framing 4 byte
+TCP Server → Handler / kiểm tra session, role → Service / Repository → SQLite
 ```
 
-- **View:** `client/views/` chứa welcome, login, registration, các dashboard,
-  hồ sơ Candidate/Company/Expert, tìm kiếm, hợp đồng, nhiệm vụ và quản trị
-  Admin. `app/ui/screens/` giữ các import tương thích. `MainWindow` ở `app/ui/`
-  điều phối navigation.
-- **Controller:** `server/controllers/` điều phối xác thực, đăng ký, setup,
-  profile, tìm chuyên gia, hợp đồng và nhiệm vụ.
-- **Service:** Auth, user registration, setup và Candidate profile ở
-  `server/services/`; một số profile/search/collaboration services còn ở
-  `app/services/` và được gọi qua controllers.
-- **Model/database:** model người dùng ở `server/models/`; SQLite connection,
-  schema và migration ở `server/database/`. Các import cũ trong `app/` được
-  giữ làm compatibility wrappers.
-- Admin hiện có thống kê, tìm/lọc tài khoản, khóa/mở khóa, và thêm/sửa/
-  ngừng sử dụng kỹ năng. Cài đặt Admin và các nghiệp vụ tuyển dụng, đánh giá,
-  chứng chỉ chưa được triển khai.
-- Dashboard Company/Expert mở được hồ sơ, tìm kiếm chuyên gia, hợp đồng và
-  nhiệm vụ; việc tạo Company/Expert account vẫn cần dữ liệu demo được chuẩn bị
-  riêng trong database tạm.
+- Client: `main.py`, `app/ui/main_window.py`, `client/views/`.
+- Adapter: `app/integration/remote_adapters.py`.
+- Network: `client/network/tcp_client.py`, `desktop_tcp_session.py`,
+  `server/network/tcp_server.py`, `handlers.py`, `shared/network/protocol.py`.
+- Dữ liệu: `server/database/` và các model/service tương ứng.
+- TCP Network Monitor: lịch sử từng kết nối, mã request, độ trễ, bộ lọc và CSV;
+  chỉ lưu metadata, không lưu giá trị tài liệu hoặc mật khẩu.
+
+Bốn vai trò nghiệp vụ chính là Candidate, Company, Expert và Admin.
+Luồng tuyển dụng gồm hồ sơ, ứng tuyển, bài đánh giá, chấm điểm, phỏng vấn,
+quyết định tuyển dụng và chứng chỉ. Video/audio UDP cần kiểm thử thiết bị thật;
+không đánh đồng kết quả signaling với nghiệm thu media đa máy.
 
 | Thành viên | Phạm vi |
 |---|---|
@@ -139,7 +134,7 @@ SkillProof_New/
 ├── README.md
 ├── .gitignore
 │
-├── server/                     # Tầng ứng dụng/dữ liệu (không phải web server)
+├── server/                     # Tầng TCP Server và nghiệp vụ
 │   ├── controllers/            # Điều phối View ↔ Service
 │   ├── services/               # Auth, registration, setup, Admin workflows
 │   ├── models/                 # UserModel, SkillModel, admin DTOs
