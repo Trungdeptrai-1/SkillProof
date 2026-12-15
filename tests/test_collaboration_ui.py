@@ -5,11 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication, QPushButton
 
 from app.utils.helpers import hash_password
-from server.controllers.auth_controller import AuthController
-from server.controllers.profile_controller import (
-    CompanyProfileController,
-    ExpertProfileController,
-)
+from app.integration.remote_adapters import RemoteProfileAdapter
 
 
 def _qt_app():
@@ -37,7 +33,7 @@ def _button_ending_with(widget, text):
 
 
 def test_company_expert_collaboration_completes_through_ui(
-    fresh_db, auth, monkeypatch
+    fresh_db, tcp_login, monkeypatch
 ):
     import app.database.schema as schema
     from app.ui.main_window import MainWindow
@@ -50,24 +46,20 @@ def test_company_expert_collaboration_completes_through_ui(
     expert_credentials = _insert_user(
         fresh_db, "collab-expert", "collab-expert@example.test", "expert"
     )
-    auth_controller = AuthController()
 
-    expert_login = auth_controller.login(*expert_credentials)
-    assert expert_login.success
-    expert_profile = ExpertProfileController().create_profile(
+    expert_user = tcp_login(*expert_credentials)
+    expert_profile = RemoteProfileAdapter().create_profile(
         "Python Expert",
         specialization="Python",
         hourly_rate=1200,
     )
     assert expert_profile.success
-    auth_controller.logout()
 
-    company_login = auth_controller.login(*company_credentials)
-    assert company_login.success
-    assert CompanyProfileController().create_profile("Demo Company").success
+    company_user = tcp_login(*company_credentials)
+    assert RemoteProfileAdapter().create_profile("Demo Company").success
 
     window = MainWindow()
-    window._show_dashboard(company_login.user)
+    window._show_dashboard(company_user)
     dashboard = window._dashboard
     _button_ending_with(dashboard, "Tìm chuyên gia").click()
     search_screen = window._expert_search
@@ -77,18 +69,15 @@ def test_company_expert_collaboration_completes_through_ui(
     assert "gửi đề nghị hợp tác thành công" in search_screen._banner.text()
 
     contract_id = fresh_db.fetchone(
-        "SELECT id FROM company_expert_contracts WHERE company_id = "
-        "(SELECT id FROM company_profiles WHERE user_id = ?) "
+        "SELECT id FROM company_expert_contracts WHERE company_id = ? "
         "ORDER BY id DESC LIMIT 1",
-        (company_login.user.id,),
+        (company_user.id,),
     )["id"]
     _button_ending_with(search_screen, "Hợp đồng của tôi").click()
     assert window._stack.currentWidget() is window._contracts
 
-    auth_controller.logout()
-    expert_login = auth_controller.login(*expert_credentials)
-    assert expert_login.success
-    window._show_dashboard(expert_login.user)
+    expert_user = tcp_login(*expert_credentials)
+    window._show_dashboard(expert_user)
     expert_dashboard = window._dashboard
     _button_ending_with(expert_dashboard, "Hợp đồng của tôi").click()
     _button_ending_with(window._contracts, "Chấp thuận").click()
@@ -96,10 +85,8 @@ def test_company_expert_collaboration_completes_through_ui(
         "SELECT status FROM company_expert_contracts WHERE id = ?", (contract_id,)
     )["status"] == "active"
 
-    auth_controller.logout()
-    company_login = auth_controller.login(*company_credentials)
-    assert company_login.success
-    window._show_dashboard(company_login.user)
+    company_user = tcp_login(*company_credentials)
+    window._show_dashboard(company_user)
     company_dashboard = window._dashboard
     _button_ending_with(company_dashboard, "Nhiệm vụ của tôi").click()
     company_tasks = window._tasks
@@ -116,10 +103,8 @@ def test_company_expert_collaboration_completes_through_ui(
         "SELECT status FROM tasks WHERE id = ?", (task_id,)
     )["status"] == "pending"
 
-    auth_controller.logout()
-    expert_login = auth_controller.login(*expert_credentials)
-    assert expert_login.success
-    window._show_dashboard(expert_login.user)
+    expert_user = tcp_login(*expert_credentials)
+    window._show_dashboard(expert_user)
     expert_dashboard = window._dashboard
     _button_ending_with(expert_dashboard, "Nhiệm vụ của tôi").click()
     expert_tasks = window._tasks
@@ -131,6 +116,5 @@ def test_company_expert_collaboration_completes_through_ui(
     expert_tasks.on_back()
     assert window._stack.currentWidget() is expert_dashboard
 
-    auth_controller.logout()
     window.close()
     app.processEvents()

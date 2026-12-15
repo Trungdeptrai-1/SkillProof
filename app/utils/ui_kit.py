@@ -36,6 +36,10 @@ from app.utils.styles import (
     EMPTY_STATE_STYLE,
     PAGE_HEADER_STYLE,
     STAT_CARD_STYLE,
+    primary_button_style,
+    secondary_button_style,
+    outline_button_style,
+    danger_button_style,
 )
 
 
@@ -81,13 +85,7 @@ def page_header(
     if action_text and action_callback is not None:
         btn = QPushButton(action_text)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setStyleSheet(
-            "QPushButton{background:#2E86DE;color:white;border:none;"
-            "border-radius:6px;padding:8px 16px;font-size:13px;"
-            "font-weight:600;}"
-            "QPushButton:hover{background:#1A73C8;}"
-            "QPushButton:disabled{background:#E8EDF4;color:#6B7F99;}"
-        )
+        btn.setStyleSheet(primary_button_style(font_size=13, padding="9px 16px"))
         btn.clicked.connect(action_callback)
         lay.addWidget(btn, 0, Qt.AlignmentFlag.AlignTop)
 
@@ -215,3 +213,35 @@ def empty_state(
 
     lay.addStretch(2)
     return frame
+
+
+class StatusBadge(QLabel):
+    """Nhãn trạng thái chuẩn Enterprise Blue."""
+
+    def __init__(
+        self,
+        text: str = "",
+        kind: str = "neutral",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(text, parent)
+        self.setObjectName("StatusBadge")
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setMinimumHeight(26)
+        self.set_status(text, kind)
+
+    def set_status(self, text: str, kind: str = "neutral") -> None:
+        palette = {
+            "success": ("#DCFCE7", "#166534"),
+            "warning": ("#FEF3C7", "#92400E"),
+            "error": ("#FEE2E2", "#991B1B"),
+            "info": ("#DBEAFE", "#1E40AF"),
+            "neutral": ("#F1F5F9", "#475569"),
+        }
+        background, foreground = palette.get(kind, palette["neutral"])
+        self.setText(text)
+        self.setStyleSheet(
+            f"background:{background};color:{foreground};"
+            "border:none;border-radius:13px;"
+            "padding:4px 10px;font-size:12px;font-weight:600;"
+        )

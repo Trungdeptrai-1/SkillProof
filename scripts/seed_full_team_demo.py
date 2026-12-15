@@ -97,7 +97,13 @@ def _ensure(conn: sqlite3.Connection, table: str, unique_cols: dict,
 
 def _ensure_pk(conn: sqlite3.Connection, table: str, pk_cols: dict,
                extra_cols: dict | None = None) -> None:
-    """INSERT OR IGNORE for tables with composite PK (no auto-increment id)."""
+    """Ensure a row by its logical key, including non-unique legacy tables."""
+    # INSERT OR IGNORE alone does not prevent duplicates in tables without UNIQUE.
+    where = " AND ".join(f"{column} IS ?" for column in pk_cols)
+    if conn.execute(
+        f"SELECT 1 FROM {table} WHERE {where} LIMIT 1", tuple(pk_cols.values())
+    ).fetchone():
+        return
     all_cols = dict(pk_cols)
     if extra_cols:
         all_cols.update(extra_cols)

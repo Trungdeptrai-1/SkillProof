@@ -198,3 +198,72 @@ def inactive_user(fresh_db):
         ("inactive_test", email, hash_password(pw), "Inactive Test"),
     )
     return email, pw
+
+
+@pytest.fixture()
+def tcp_login(fresh_db):
+    import threading
+    import time
+    from app.models.user_model import UserModel
+    """Authenticate desktop views through a real TCP server backed by the test DB."""
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    from server.network.tcp_server import SkillProofTCPServer
+
+    session = DesktopTcpSession.instance()
+    previous_host, previous_port = session.host, session.port
+    session.disconnect()
+    server = SkillProofTCPServer(host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for _ in range(150):
+            sock = getattr(server, "_server_sock", None)
+            if sock is not None:
+                try:
+                    port = sock.getsockname()[1]
+                    if port:
+                        break
+                except OSError:
+                    pass
+            time.sleep(0.02)
+        else:
+            pytest.fail("TCP server did not start")
+
+        def login(email, password):
+            session.disconnect()
+            session.configure("127.0.0.1", port)
+            finished = threading.Event()
+            errors = []
+
+            def failed(message):
+                errors.append(message)
+                finished.set()
+
+            session.connect_async(
+                email, password, on_success=finished.set, on_error=failed
+            )
+            assert finished.wait(10), "TCP login did not finish"
+            assert not errors, errors
+            assert session.is_connected
+            data = session.get_user()
+            assert data["email"] == email
+            return UserModel(
+                id=int(data["user_id"]),
+                username=data["username"],
+                email=data["email"],
+                full_name=data["full_name"],
+                role=data["role"],
+                avatar_path=None,
+                is_active=True,
+                created_at="",
+                updated_at="",
+            )
+
+        yield login
+    finally:
+        session.disconnect()
+        session.configure(previous_host, previous_port)
+        server.stop()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "TCP server did not stop"
+

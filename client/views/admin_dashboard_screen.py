@@ -8,6 +8,7 @@ from typing import Protocol
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
+    QProgressBar,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -131,44 +132,34 @@ class AdminDashboardScreen(QWidget):
         content_layout.setContentsMargins(32, 28, 32, 28)
         content_layout.setSpacing(16)
 
-        header = QFrame()
-        header.setStyleSheet(
-            f"background:{COLOR_WHITE};border:1px solid {COLOR_LIGHT_GRAY};"
-            "border-radius:12px;"
-        )
-        header_layout = QVBoxLayout(header)
-        header_layout.setContentsMargins(24, 20, 24, 20)
+        hero = QFrame()
+        hero.setObjectName("AdminHero")
+        hero.setStyleSheet("QFrame#AdminHero {background:#102A43;border:0;border-radius:14px;}")
+        header = QHBoxLayout(hero)
+        header.setContentsMargins(24, 22, 24, 22)
+        heading = QVBoxLayout()
+        heading.setSpacing(7)
         greeting = QLabel(f"Xin chào, {self._user.display_name}")
-        greeting.setStyleSheet(f"color:{COLOR_TEXT_MUTED};font-size:13px;")
+        greeting.setStyleSheet("color:#BAD7F0;font-size:13px;font-weight:600;background:transparent;border:none;")
+        heading.addWidget(greeting)
         title = QLabel("Tổng quan quản trị")
-        title.setStyleSheet(
-            f"color:{COLOR_NAVY_DARK};font-size:24px;font-weight:700;"
-        )
-        subtitle = QLabel(
-            "Quản lý các khu vực có giao diện sẵn sàng; dữ liệu chỉ hiển thị "
-            "khi được cung cấp bởi Controller."
-        )
+        title.setStyleSheet("QLabel {color:white;font-size:28px;font-weight:700;background:transparent;border:none;}")
+        subtitle = QLabel("Quản lý tài khoản, danh mục kỹ năng và chứng chỉ.")
         subtitle.setWordWrap(True)
-        subtitle.setStyleSheet(f"color:{COLOR_TEXT_MUTED};font-size:13px;")
-        header_layout.addWidget(greeting)
-        header_layout.addWidget(title)
-        header_layout.addWidget(subtitle)
+        subtitle.setStyleSheet("QLabel {color:#D3E3F3;font-size:13px;background:transparent;border:none;}")
+        heading.addWidget(title)
+        heading.addWidget(subtitle)
+        header.addLayout(heading, 1)
+        self._refresh_statistics_button = QPushButton("Làm mới thống kê")
+        self._refresh_statistics_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._refresh_statistics_button.setStyleSheet(primary_button_style(font_size=13, padding="8px 14px"))
+        self._refresh_statistics_button.setFixedHeight(44)
+        self._refresh_statistics_button.clicked.connect(self.refresh_statistics)
+        header.addWidget(self._refresh_statistics_button)
+        content_layout.addWidget(hero)
         self._statistics_status = QLabel("")
         self._statistics_status.setWordWrap(True)
-        header_layout.addWidget(self._statistics_status)
-        self._refresh_statistics_button = QPushButton("Làm mới thống kê")
-        self._refresh_statistics_button.setCursor(
-            Qt.CursorShape.PointingHandCursor
-        )
-        self._refresh_statistics_button.setStyleSheet(
-            primary_button_style(font_size=12, padding="8px 14px")
-        )
-        self._refresh_statistics_button.clicked.connect(self.refresh_statistics)
-        header_layout.addWidget(
-            self._refresh_statistics_button,
-            alignment=Qt.AlignmentFlag.AlignLeft,
-        )
-        content_layout.addWidget(header)
+        content_layout.addWidget(self._statistics_status)
 
         statistics = QHBoxLayout()
         statistics.setSpacing(16)
@@ -186,41 +177,58 @@ class AdminDashboardScreen(QWidget):
         statistics.addWidget(skills_statistics)
         content_layout.addLayout(statistics)
 
-        cards = QHBoxLayout()
-        cards.setSpacing(16)
+        section = QLabel("Quản lý hệ thống")
+        section.setStyleSheet("color:#102A43;font-size:19px;font-weight:700;")
+        content_layout.addWidget(section)
+        workspace = QHBoxLayout()
+        workspace.setSpacing(14)
+        distribution = QFrame()
+        distribution.setObjectName("AdminDistribution")
+        distribution.setStyleSheet("QFrame#AdminDistribution {background:white;border:1px solid #DDE6EF;border-radius:12px;}")
+        d = QVBoxLayout(distribution)
+        d.setContentsMargins(20, 18, 20, 18)
+        d.setSpacing(12)
+        title = QLabel("Phân bố hồ sơ")
+        title.setStyleSheet("color:#102A43;font-size:16px;font-weight:700;")
+        d.addWidget(title)
+        self._profile_bars = []
+        for name, color in (("Ứng viên", "#2563EB"), ("Doanh nghiệp", "#0D9488"), ("Chuyên gia", "#7C3AED")):
+            row = QHBoxLayout()
+            label = QLabel(name)
+            label.setStyleSheet("color:#475569;font-weight:600;")
+            value = QLabel("—")
+            value.setStyleSheet("color:#102A43;font-weight:700;")
+            row.addWidget(label)
+            row.addStretch()
+            row.addWidget(value)
+            d.addLayout(row)
+            bar = QProgressBar()
+            bar.setRange(0, 100)
+            bar.setValue(0)
+            bar.setTextVisible(False)
+            bar.setFixedHeight(10)
+            bar.setStyleSheet("QProgressBar {background:#EAF0F6;border:0;border-radius:5px;}"
+                              f"QProgressBar::chunk {{background:{color};border-radius:5px;}}")
+            d.addWidget(bar)
+            self._profile_bars.append((value, bar))
+        d.addStretch()
+        workspace.addWidget(distribution, 2)
+        cards = QVBoxLayout()
+        cards.setSpacing(10)
         users_card, self._users_card_button = self._action_card(
-            "Quản lý người dùng",
-            "Tìm, lọc và cập nhật trạng thái tài khoản.",
-            "Mở giao diện",
-            self._open_users,
-        )
+            "Quản lý người dùng", "Tìm, lọc và cập nhật trạng thái tài khoản.",
+            "Quản lý tài khoản", self._open_users)
         skills_card, self._skills_card_button = self._action_card(
-            "Quản lý kỹ năng",
-            "Tạo, chỉnh sửa và kích hoạt hoặc ngừng sử dụng kỹ năng.",
-            "Mở giao diện",
-            self._open_skills,
-        )
+            "Quản lý kỹ năng", "Tạo, chỉnh sửa và quản lý danh mục kỹ năng.",
+            "Quản lý kỹ năng", self._open_skills)
         certificates_card, self._certificates_card_button = self._action_card(
-            "Chứng chỉ",
-            "Tra cứu, cấp hoặc xác minh theo quyền do Controller cấp.",
-            "Mở giao diện",
-            self._open_certificates,
-        )
-        cards.addWidget(users_card)
-        cards.addWidget(skills_card)
-        cards.addWidget(certificates_card)
-        content_layout.addLayout(cards)
+            "Chứng chỉ", "Cấp, xác minh và thu hồi chứng chỉ.",
+            "Quản lý chứng chỉ", self._open_certificates)
+        for card in (users_card, skills_card, certificates_card):
+            cards.addWidget(card)
+        workspace.addLayout(cards, 3)
+        content_layout.addLayout(workspace)
 
-        note = QLabel(
-            "Số liệu được cập nhật trực tiếp từ hệ thống. "
-            "Chọn một chức năng quản trị để tiếp tục."
-        )
-        note.setWordWrap(True)
-        note.setStyleSheet(
-            f"color:{COLOR_TEXT_DARK};background:{COLOR_WHITE};"
-            f"border:1px solid {COLOR_LIGHT_GRAY};border-radius:10px;padding:16px;"
-        )
-        content_layout.addWidget(note)
         content_layout.addStretch()
 
         scroll.setWidget(content)
@@ -229,11 +237,10 @@ class AdminDashboardScreen(QWidget):
 
     def _build_sidebar(self) -> QWidget:
         sidebar = QWidget()
-        sidebar.setFixedWidth(252)
+        sidebar.setFixedWidth(242)
         sidebar.setObjectName("AdminSidebar")
         sidebar.setStyleSheet(
-            "QWidget#AdminSidebar{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
-            f"stop:0 {COLOR_NAVY_DARK},stop:1 {COLOR_NAVY_MID});}}"
+            "QWidget#AdminSidebar { background: #102A43; }"
         )
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(20, 28, 20, 20)
@@ -255,6 +262,11 @@ class AdminDashboardScreen(QWidget):
         )
         layout.addWidget(identity)
         layout.addSpacing(20)
+        overview = QLabel("Tổng quan")
+        overview.setStyleSheet("background:#1E4569;color:white;border:1px solid #315B80;"
+                               "border-radius:8px;padding:10px;font-weight:700;")
+        layout.addWidget(overview)
+        layout.addSpacing(12)
 
         self._users_nav_button = QPushButton("  Người dùng")
         self._users_nav_button.clicked.connect(self._open_users)
@@ -297,13 +309,13 @@ class AdminDashboardScreen(QWidget):
     ) -> tuple[QFrame, QPushButton]:
         card = QFrame()
         card.setObjectName("AdminActionCard")
-        card.setMinimumHeight(190)
+        card.setMinimumHeight(92)
         card.setStyleSheet(
             f"QFrame#AdminActionCard {{ background:{COLOR_WHITE};border:1px solid {COLOR_LIGHT_GRAY};"
-            "border-radius:14px; }"
+            "border-radius:9px; }"
         )
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(20, 18, 20, 18)
+        card_layout = QHBoxLayout(card)
+        card_layout.setContentsMargins(16, 14, 16, 14)
         title_label = QLabel(title)
         title_label.setStyleSheet(
             f"color:{COLOR_NAVY_DARK};font-size:16px;font-weight:700;"
@@ -316,11 +328,14 @@ class AdminDashboardScreen(QWidget):
         button = QPushButton(button_text)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setStyleSheet(primary_button_style(font_size=12, padding="8px 14px"))
+        button.setFixedHeight(42)
         button.clicked.connect(callback)
-        card_layout.addWidget(title_label)
-        card_layout.addWidget(description_label)
-        card_layout.addStretch()
-        card_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
+        labels = QVBoxLayout()
+        labels.setSpacing(4)
+        labels.addWidget(title_label)
+        labels.addWidget(description_label)
+        card_layout.addLayout(labels, 1)
+        card_layout.addWidget(button)
         return card, button
 
     @staticmethod
@@ -336,10 +351,10 @@ class AdminDashboardScreen(QWidget):
         """
         card = QFrame()
         card.setObjectName("AdminMetricCard")
-        card.setMinimumHeight(150)
+        card.setMinimumHeight(128)
         card.setStyleSheet(
             f"QFrame#AdminMetricCard {{ background:{COLOR_WHITE};"
-            f"border:1px solid {COLOR_LIGHT_GRAY};border-radius:14px; }}"
+            f"border:1px solid {COLOR_LIGHT_GRAY};border-radius:9px; }}"
         )
         layout = QVBoxLayout(card)
         layout.setContentsMargins(20, 16, 20, 16)
@@ -403,6 +418,12 @@ class AdminDashboardScreen(QWidget):
             + statistics.expert_profiles
         )
         self._profiles_value.setText(str(total_profiles))
+        for (label, bar), count in zip(self._profile_bars, (
+            statistics.candidate_profiles, statistics.company_profiles, statistics.expert_profiles
+        )):
+            label.setText(str(count))
+            bar.setRange(0, max(1, total_profiles))
+            bar.setValue(count)
         self._profiles_detail.setText(
             f"Ứng viên: {statistics.candidate_profiles}\n"
             f"Doanh nghiệp: {statistics.company_profiles}\n"
@@ -419,6 +440,14 @@ class AdminDashboardScreen(QWidget):
         self._statistics_status.setText("Thống kê đã được cập nhật.")
 
     def _show_statistics_error(self, message: str) -> None:
+        for value, detail in ((self._users_value, self._users_detail),
+                              (self._profiles_value, self._profiles_detail),
+                              (self._skills_value, self._skills_detail)):
+            value.setText("—")
+            detail.clear()
+        for label, bar in self._profile_bars:
+            label.setText("—")
+            bar.setValue(0)
         self._statistics_status.setStyleSheet(
             "color:#B42318;font-size:12px;font-weight:600;"
         )
@@ -440,3 +469,5 @@ class AdminDashboardScreen(QWidget):
         auth_controller.logout()
         if self._on_logout_cb is not None:
             self._on_logout_cb()
+
+

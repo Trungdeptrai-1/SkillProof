@@ -41,7 +41,8 @@ class PasswordField(QFrame):
             }}
             {focus_style}
         """)
-        self.setFixedHeight(height)
+        self.setMinimumHeight(height)
+        self.setMaximumHeight(height)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 0, 4, 0)
@@ -53,8 +54,8 @@ class PasswordField(QFrame):
         self.set_text_color(COLOR_TEXT_DARK)
         layout.addWidget(self.line_edit)
 
-        self.toggle_button = QPushButton("👁")
-        self.toggle_button.setFixedSize(toggle_size, toggle_size)
+        self.toggle_button = QPushButton("Hiện")
+        self.toggle_button.setFixedSize(max(toggle_size, 58), 34)
         self.toggle_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.toggle_button.setStyleSheet(f"""
             QPushButton {{
@@ -89,9 +90,9 @@ class PasswordField(QFrame):
             QLineEdit.EchoMode.Normal if self._visible
             else QLineEdit.EchoMode.Password
         )
-        self.toggle_button.setText("🙈" if self._visible else "👁")
+        self.toggle_button.setText("Ẩn" if self._visible else "Hiện")
 
     def reset_visibility(self) -> None:
         self._visible = False
         self.line_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.toggle_button.setText("👁")
+        self.toggle_button.setText("Hiện")

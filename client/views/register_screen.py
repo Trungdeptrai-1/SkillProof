@@ -25,8 +25,9 @@ from app.utils.constants import (
     WELCOME_WIDTH, WELCOME_HEIGHT,
 )
 from app.utils.styles  import primary_button_style
-from server.controllers.user_controller import user_controller
+from client.network.desktop_tcp_session import DesktopTcpSession
 from server.services.user_service import RegisterResult
+from app.models.user_model import UserModel
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -44,20 +45,9 @@ class _RegisterBrandPanel(QWidget):
     def paintEvent(self, event):  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        gradient = QLinearGradient(0, 0, 0, self.height())
-        gradient.setColorAt(0.0, QColor(COLOR_NAVY_DARK))
-        gradient.setColorAt(0.5, QColor(COLOR_NAVY))
-        gradient.setColorAt(1.0, QColor(COLOR_NAVY_MID))
         path = QPainterPath()
         path.addRect(0, 0, self.width(), self.height())
-        painter.fillPath(path, QBrush(gradient))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor(255, 255, 255, 10)))
-        painter.drawEllipse(-60, -60, 300, 300)
-        painter.setBrush(QBrush(QColor(255, 255, 255, 6)))
-        painter.drawEllipse(self.width() - 140, self.height() - 180, 260, 260)
-        painter.setBrush(QBrush(QColor(46, 134, 222, 35)))
-        painter.drawEllipse(30, self.height() - 100, 160, 160)
+        painter.fillPath(path, QBrush(QColor(COLOR_NAVY_DARK)))
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -105,7 +95,7 @@ class _RegisterBrandPanel(QWidget):
 
         layout.addStretch()
 
-        note = QLabel("Miễn phí • Bảo mật • PBKDF2-SHA256")
+        note = QLabel("Đăng ký ứng viên • Xác thực máy chủ")
         note.setStyleSheet(f"color:rgba(255,255,255,0.4); font-size:11px; background:transparent;")
         layout.addWidget(note)
 
@@ -123,10 +113,14 @@ class _RegisterFormPanel(QWidget):
     """Panel trắng bên phải — form đăng ký."""
 
     register_success = Signal(object)   # payload: UserModel
+    register_thread_success = Signal(object)
+    register_thread_error = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setStyleSheet(f"background-color: {COLOR_OFF_WHITE};")
+        self.register_thread_success.connect(self._handle_register_thread_success)
+        self.register_thread_error.connect(self._handle_register_thread_error)
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -159,6 +153,20 @@ class _RegisterFormPanel(QWidget):
         sub.setStyleSheet(f"color:{COLOR_TEXT_MUTED}; font-size:12px; margin-top:4px;")
         cl.addWidget(sub)
         cl.addSpacing(22)
+
+        cl.addWidget(self._make_label("Máy chủ"))
+        server_row = QHBoxLayout()
+        self._host_input = QLineEdit("127.0.0.1")
+        self._host_input.setMinimumHeight(42)
+        self._host_input.setStyleSheet(self._input_css())
+        self._port_input = QLineEdit("5055")
+        self._port_input.setMinimumHeight(42)
+        self._port_input.setMaximumWidth(100)
+        self._port_input.setStyleSheet(self._input_css())
+        server_row.addWidget(self._host_input, 1)
+        server_row.addWidget(self._port_input)
+        cl.addLayout(server_row)
+        cl.addSpacing(12)
 
         # ── Họ và tên ─────────────────────────────────────────────────────────
         cl.addWidget(self._make_label("Họ và tên"))
@@ -291,26 +299,74 @@ class _RegisterFormPanel(QWidget):
         self._submit_btn.setEnabled(False)
         self._submit_btn.setText("Đang xử lý...")
 
-        result = user_controller.register(full_name, email, pw1, pw2)
+        host = self._host_input.text().strip()
+        try:
+            port = int(self._port_input.text().strip())
+            if not (1 <= port <= 65535):
+                raise ValueError
+        except ValueError:
+            self._submit_btn.setEnabled(True)
+            self._submit_btn.setText("Đăng ký")
+            self._show_msg("Port máy chủ không hợp lệ.")
+            return
 
+        session = DesktopTcpSession.instance()
+
+        def on_success(data: dict) -> None:
+            self.register_thread_success.emit((data, email, full_name))
+
+        def on_error(message: str) -> None:
+            self.register_thread_error.emit(message)
+
+        session.connect_async_register(
+            host,
+            port,
+            full_name,
+            email,
+            pw1,
+            pw2,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def _handle_register_thread_success(self, payload: object) -> None:
+        data, email, full_name = payload
         self._submit_btn.setEnabled(True)
         self._submit_btn.setText("Đăng ký")
+        self._pw1_input.clear()
+        self._pw2_input.clear()
+        self._show_msg(
+            str(data.get("message") or "Đăng ký thành công."),
+            is_error=False,
+        )
+        user_data = data.get("user") or {}
+        user = UserModel(
+            id=int(user_data.get("id", 0)),
+            username=str(user_data.get("username") or email),
+            email=email,
+            full_name=full_name,
+            role="candidate",
+            avatar_path=None,
+            is_active=True,
+            created_at="",
+            updated_at="",
+        )
+        QTimer.singleShot(800, lambda: self.register_success.emit(user))
 
-        if result.success:
-            # Xóa password khỏi input ngay lập tức
-            self._pw1_input.clear()
-            self._pw2_input.clear()
-            self._show_msg(result.message, is_error=False)
-            QTimer.singleShot(800, lambda: self.register_success.emit(result.user))
-        else:
-            # Highlight field lỗi
-            if result.status in (RegisterResult.EMPTY_FULL_NAME,):
-                self._set_error("full_name")
-            elif result.status in (RegisterResult.EMPTY_EMAIL,
-                                   RegisterResult.INVALID_EMAIL_FORMAT,
-                                   RegisterResult.EMAIL_ALREADY_USED):
-                self._set_error("email")
-            self._show_msg(result.message)
+    def _handle_register_thread_error(self, message: str) -> None:
+        self._submit_btn.setEnabled(True)
+        self._submit_btn.setText("Đăng ký")
+        text = str(message)
+        lower = text.lower()
+        if "email" in lower:
+            self._set_error("email")
+        elif "mật khẩu" in lower or "password" in lower:
+            self._set_error("confirm")
+        elif "refused" in lower or "chưa chạy" in lower:
+            text = "Không thể kết nối máy chủ. Kiểm tra địa chỉ IP, Port và trạng thái Server."
+        elif "timeout" in lower:
+            text = "Máy chủ không phản hồi trong thời gian chờ."
+        self._show_msg(text)
 
     def reset_form(self) -> None:
         """Reset form về trạng thái ban đầu."""

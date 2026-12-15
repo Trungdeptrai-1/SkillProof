@@ -148,6 +148,9 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
     _mig_008_complete_feature_persistence(conn)
     _mig_009_approved_assessment_sources(conn)
     _mig_010_camera_recording_metadata(conn)
+    if "pass_percentage" not in {row[1] for row in conn.execute("PRAGMA table_info(exam_papers)")}:
+        conn.execute("ALTER TABLE exam_papers ADD COLUMN pass_percentage INTEGER NOT NULL DEFAULT 70 CHECK(pass_percentage BETWEEN 1 AND 100)")
+        conn.commit()
     from server.database.marketplace_migration import migrate_job_marketplace
     migrate_job_marketplace(conn)
     from server.database.direct_invitation_migration import migrate_direct_invitations
@@ -156,6 +159,8 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
     migrate_hiring_decisions(conn)
     from server.database.offer_response_migration import migrate_offer_responses
     migrate_offer_responses(conn)
+    from server.network.application_documents import migrate_application_documents
+    migrate_application_documents(conn)
 
 
 # ── MIG-001 ───────────────────────────────────────────────────────────────────

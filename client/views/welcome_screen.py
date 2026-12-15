@@ -36,27 +36,12 @@ class _BrandPanel(QWidget):
         self._setup_ui()
 
     def paintEvent(self, event):  # noqa: N802
-        """Vẽ gradient navy làm nền."""
+        """Nền navy tối giản."""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        gradient = QLinearGradient(0, 0, 0, self.height())
-        gradient.setColorAt(0.0, QColor(COLOR_NAVY_DARK))
-        gradient.setColorAt(0.5, QColor(COLOR_NAVY))
-        gradient.setColorAt(1.0, QColor(COLOR_NAVY_MID))
-
         path = QPainterPath()
         path.addRect(0, 0, self.width(), self.height())
-        painter.fillPath(path, QBrush(gradient))
-
-        # Vẽ các vòng tròn trang trí bán trong suốt
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor(255, 255, 255, 12)))
-        painter.drawEllipse(-80, -80, 340, 340)
-        painter.setBrush(QBrush(QColor(255, 255, 255, 8)))
-        painter.drawEllipse(self.width() - 160, self.height() - 200, 300, 300)
-        painter.setBrush(QBrush(QColor(46, 134, 222, 40)))
-        painter.drawEllipse(40, self.height() - 120, 180, 180)
+        painter.fillPath(path, QBrush(QColor(COLOR_NAVY_DARK)))
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -166,7 +151,7 @@ class _ActionPanel(QWidget):
         layout.addStretch(2)
 
         # ── Tiêu đề ───────────────────────────────────────────────────────────
-        welcome_lbl = QLabel("Xin chào! 👋")
+        welcome_lbl = QLabel("Xin chào!")
         welcome_lbl.setStyleSheet(f"""
             color: {COLOR_TEXT_MUTED};
             font-size: 14px;
@@ -201,7 +186,7 @@ class _ActionPanel(QWidget):
         layout.addSpacing(36)
 
         # ── Nút Bắt đầu ───────────────────────────────────────────────────────
-        self.btn_start = QPushButton("  Bắt đầu sử dụng  →")
+        self.btn_start = QPushButton("Đăng nhập")
         self.btn_start.setFixedHeight(48)
         self.btn_start.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_start.setStyleSheet(primary_button_style(font_size=15, padding="12px 36px"))
@@ -225,7 +210,7 @@ class _ActionPanel(QWidget):
         layout.addSpacing(12)
 
         # ── Nút Tìm hiểu thêm ────────────────────────────────────────────────
-        self.btn_learn = QPushButton("Tìm hiểu thêm")
+        self.btn_learn = QPushButton("Tạo tài khoản")
         self.btn_learn.setFixedHeight(44)
         self.btn_learn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_learn.setStyleSheet(f"""
@@ -251,16 +236,16 @@ class _ActionPanel(QWidget):
         # ── Feature badges ────────────────────────────────────────────────────
         badges_layout = QHBoxLayout()
         badges_layout.setSpacing(12)
-        for icon, text in [("🎯", "Đánh giá\nnăng lực"), ("📜", "Cấp chứng\nnhận"), ("📊", "Theo dõi\ntiến độ")]:
-            badge = self._make_badge(icon, text)
+        for text in ("Đánh giá năng lực", "Chứng nhận kỹ năng", "Quy trình tuyển dụng"):
+            badge = self._make_badge("01", text)
             badges_layout.addWidget(badge)
         layout.addLayout(badges_layout)
 
         layout.addSpacing(20)
 
         # ── Footer status ─────────────────────────────────────────────────────
-        self._status_lbl = QLabel("● Hệ thống sẵn sàng")
-        self._status_lbl.setStyleSheet(f"color: #27AE60; font-size: 11px;")
+        self._status_lbl = QLabel("Kết nối máy chủ tại màn đăng nhập")
+        self._status_lbl.setStyleSheet(f"color: {COLOR_TEXT_MUTED}; font-size: 11px;")
         self._status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self._status_lbl)
 

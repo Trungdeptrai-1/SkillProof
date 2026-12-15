@@ -49,11 +49,15 @@ class CandidateProfileScreen(QWidget):
         screen.on_back = lambda: ...
     """
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        controller=None,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         self._on_back_cb = None
-        self._svc = CandidateProfileController()
+        self._svc = controller or CandidateProfileController()
         self._profile: CandidateProfileModel | None = None
         self._is_editing = False
         self._setup_ui()
@@ -396,6 +400,38 @@ class CandidateProfileScreen(QWidget):
         cl.setContentsMargins(24, 20, 24, 20)
         cl.setSpacing(0)
 
+        if hasattr(self._svc, "list_documents"):
+            title = QLabel("Tài liệu ứng tuyển")
+            title.setStyleSheet(f"color:{COLOR_NAVY_DARK};font-size:15px;font-weight:700;")
+            cl.addWidget(title)
+            desc = QLabel("CV và bảng điểm PDF tối đa 2 MB mỗi file. Chỉ chia sẻ khi bạn xác nhận gửi tài liệu cho đơn ứng tuyển.")
+            desc.setWordWrap(True)
+            cl.addWidget(desc)
+            self._document_rows = {}
+            for kind, label in (("cv","CV / Hồ sơ năng lực"),("transcript","Bảng điểm học tập")):
+                cl.addSpacing(12)
+                row = QHBoxLayout()
+                status = QLabel(label + ": Chưa tải")
+                status.setWordWrap(True)
+                row.addWidget(status,1)
+                upload = QPushButton("Chọn PDF")
+                download = QPushButton("Tải / mở")
+                remove = QPushButton("Xóa")
+                for btn in (upload, download, remove):
+                    btn.setStyleSheet(secondary_button_style(font_size=12,padding="6px 12px"))
+                    row.addWidget(btn)
+                upload.clicked.connect(lambda checked=False,k=kind: self._upload_document(k))
+                download.clicked.connect(lambda checked=False,k=kind: self._download_document(k))
+                remove.clicked.connect(lambda checked=False,k=kind: self._delete_document(k))
+                download.setEnabled(False)
+                remove.setEnabled(False)
+                self._document_rows[kind] = (label,status,download,remove)
+                if kind == "cv":
+                    self._cv_status, self._btn_upload_cv, self._btn_open_cv = status,upload,download
+                cl.addLayout(row)
+            self._content_layout.addWidget(cv_card)
+            return
+
         title = QLabel("CV / Hồ sơ PDF")
         title.setStyleSheet(f"color:{COLOR_NAVY_DARK};font-size:15px;font-weight:700;")
         cl.addWidget(title)
@@ -472,6 +508,8 @@ class CandidateProfileScreen(QWidget):
 
         if result.status == CandidateProfileResult.NOT_FOUND:
             self._show_create_mode()
+            if hasattr(self, "_document_rows"):
+                self._update_cv_status()
         elif result.success:
             self._profile = result.profile
             self._show_view_mode()
@@ -546,7 +584,35 @@ class CandidateProfileScreen(QWidget):
         total = 7
         return int((filled + 2) / total * 100)
 
+    def _upload_document(self, kind):
+        path, _ = QFileDialog.getOpenFileName(self, "Chọn tài liệu PDF", "", "PDF (*.pdf)")
+        if path:
+            result = self._svc.upload_document(kind, path)
+            self._show_banner(result.message, is_error=not result.success)
+            self._update_cv_status()
+
+    def _download_document(self, kind):
+        from client.components.pdf_documents import save_pdf
+        save_pdf(self, self._svc.download_document(kind))
+
+    def _delete_document(self, kind):
+        from PySide6.QtWidgets import QMessageBox
+        if QMessageBox.question(self,"Xóa tài liệu","Xóa khỏi hồ sơ cá nhân? Bản đã chia sẻ trong đơn ứng tuyển vẫn được giữ cho đến khi bạn thu hồi hoặc cập nhật.") != QMessageBox.StandardButton.Yes:
+            return
+        result = self._svc.delete_document(kind)
+        self._show_banner(result.message, is_error=not result.success)
+        self._update_cv_status()
+
     def _update_cv_status(self) -> None:
+        if hasattr(self, "_document_rows"):
+            result = self._svc.list_documents()
+            docs = {row["kind"]: row for row in (result.data or {}).get("documents",[])} if result.success else {}
+            for kind,(label,status,download,remove) in self._document_rows.items():
+                doc = docs.get(kind)
+                status.setText(label + ": " + (doc["filename"] if doc else "Chưa tải" if result.success else "Không tải được"))
+                download.setEnabled(bool(doc))
+                remove.setEnabled(bool(doc))
+            return
         cv_path = self._svc.get_cv_path()
         if cv_path:
             filename = os.path.basename(cv_path)
@@ -598,6 +664,9 @@ class CandidateProfileScreen(QWidget):
 
     def _on_upload_cv(self) -> None:
         """Mở dialog chọn file CV (PDF)."""
+        if hasattr(self,"_document_rows"):
+            self._upload_document("cv")
+            return
         file_path, _ = QFileDialog.getOpenFileName(
             self, "Chọn file CV",
             "",
@@ -616,6 +685,9 @@ class CandidateProfileScreen(QWidget):
 
     def _on_open_cv(self) -> None:
         """Mở file CV bằng ứng dụng mặc định của hệ điều hành."""
+        if hasattr(self,"_document_rows"):
+            self._download_document("cv")
+            return
         cv_path = self._svc.get_cv_path()
         if not cv_path:
             self._show_banner("Chưa có CV để mở.", is_error=True)
@@ -667,3 +739,4 @@ class CandidateProfileScreen(QWidget):
     def refresh(self) -> None:
         """Tải lại hồ sơ — gọi khi màn hình được hiển thị lại."""
         self._load_profile()
+

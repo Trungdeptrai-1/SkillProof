@@ -270,7 +270,7 @@ class MarketplaceRepository:
             return update.rowcount == 1
 
     def has_released_assessment(self, company_id: int, job_id: int, candidate_id: int) -> bool:
-        """Only a result released for this precise job and Candidate qualifies."""
+        """Only a passing released result for this precise job and candidate qualifies."""
         with _LOCK:
             if not self._role(company_id, "company"):
                 return False
@@ -278,7 +278,9 @@ class MarketplaceRepository:
                 """SELECT 1 FROM recruitment_submissions rs
                    JOIN recruitment_invitations ri ON ri.id=rs.invitation_id
                    JOIN exam_sessions es ON es.id=rs.exam_session_id
-                   WHERE ri.job_posting_id=? AND ri.company_id=?
+                   JOIN exam_papers ep ON ep.id=rs.exam_paper_id
+                   WHERE es.max_score>0 AND es.total_score*100 >= ep.pass_percentage*es.max_score
+                     AND ri.job_posting_id=? AND ri.company_id=?
                      AND ri.candidate_id=? AND rs.company_id=?
                      AND rs.candidate_id=? AND rs.status='released'
                      AND es.candidate_id=rs.candidate_id

@@ -14,8 +14,8 @@ Kiến trúc:
       → QImage.loadFromData → emit remote_frame_ready(QImage)
 
   Audio capture (PySide6/Qt6):
-    QAudioSource(format, device) → start(QIODevice)
-      → QIODevice.readyRead → read() → PCM bytes
+    QAudioSource(device, format) → start() → QIODevice
+      → QIODevice.readyRead → readAll() → PCM bytes
       → accumulate → 20ms chunks (640 bytes @ 16kHz s16le mono)
       → struct.pack("!I", len) + pcm → UDP sendto peer
 
@@ -38,6 +38,7 @@ Giới hạn:
 from __future__ import annotations
 
 import logging
+from collections import deque
 import socket
 import struct
 import threading
@@ -45,7 +46,7 @@ import time
 from typing import Any
 
 from PySide6.QtCore import (
-    QByteArray, QBuffer, QIODevice, QObject, QThread, Signal, Slot,
+    QByteArray, QBuffer, QIODevice, QObject, QThread, QTimer, Signal, Slot,
 )
 from PySide6.QtGui import QImage
 from PySide6.QtMultimedia import (
@@ -56,6 +57,7 @@ from PySide6.QtMultimedia import (
     QMediaCaptureSession,
     QMediaDevices,
     QVideoSink,
+    QVideoFrame,
 )
 
 logger = logging.getLogger(__name__)
@@ -74,7 +76,7 @@ AUDIO_CHUNK_BYTES = int(
     AUDIO_SAMPLE_RATE * AUDIO_CHANNELS * (AUDIO_BITS // 8) * AUDIO_CHUNK_MS / 1000
 )  # = 640 bytes
 JPEG_QUALITY      = 50
-RECV_TIMEOUT_SEC  = 1.0
+RECV_TIMEOUT_SEC  = 0.2
 HEADER_FMT        = "!I"
 HEADER_SIZE       = struct.calcsize(HEADER_FMT)   # 4 bytes
 
@@ -123,7 +125,6 @@ class _UdpReceiver(QObject):
     def start_recv(self) -> None:
         try:
             self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             # Increase recv buffer for video
             self._sock.setsockopt(
                 socket.SOL_SOCKET, socket.SO_RCVBUF, 2 * 1024 * 1024
@@ -168,10 +169,11 @@ class _UdpReceiver(QObject):
 
 # ── Audio input device (QIODevice → accumulate → emit chunks) ─────────────────
 
-class _AudioInputDevice(QIODevice):
-    """QIODevice được nối với QAudioSource.
-    QAudioSource ghi PCM vào đây qua writeData().
-    Ta gom đủ AUDIO_CHUNK_BYTES rồi emit chunk_ready.
+class _AudioInputDevice(QObject):
+    """PCM chunk accumulator, not a Qt virtual QIODevice override.
+
+    The legacy class/method names are kept for tests and callers. QAudioSource
+    owns its native read device; Python never implements native writeData.
     """
 
     chunk_ready = Signal(bytes)
@@ -180,12 +182,14 @@ class _AudioInputDevice(QIODevice):
         super().__init__(parent)
         self._buf = bytearray()
 
-    # QIODevice interface
+    # Legacy buffer interface
     def readData(self, max_size: int) -> bytes:
         return b""
 
-    def writeData(self, data) -> int:
+    def writeData(self, data, length: int | None = None) -> int:
         raw = bytes(data) if not isinstance(data, bytes) else data
+        if length is not None:
+            raw = raw[:length]
         self._buf.extend(raw)
         while len(self._buf) >= AUDIO_CHUNK_BYTES:
             chunk = bytes(self._buf[:AUDIO_CHUNK_BYTES])
@@ -206,7 +210,10 @@ class VideoCallEngine(QObject):
       error_occurred(str)        — thông báo lỗi
     """
 
+    local_frame_ready  = Signal(QImage)
+    camera_error = Signal(str)
     remote_frame_ready = Signal(QImage)
+    participant_frame_ready = Signal(int, QImage)
     remote_audio_ready = Signal(bytes)
     status_changed     = Signal(str)
     error_occurred     = Signal(str)
@@ -226,6 +233,12 @@ class VideoCallEngine(QObject):
         self._peer_host  = peer_host
         self._peer_video = peer_video
         self._peer_audio = peer_audio
+        self._group_peers = {}
+        self._group_audio = {}
+        self._group_mode = False
+        self._mix_timer = QTimer(self)
+        self._mix_timer.setInterval(AUDIO_CHUNK_MS)
+        self._mix_timer.timeout.connect(self._mix_audio)
 
         self._running        = False
         self._camera_muted   = False
@@ -238,7 +251,8 @@ class VideoCallEngine(QObject):
         self._capture_session:   QMediaCaptureSession | None = None
         self._video_sink:        QVideoSink | None           = None
         self._audio_source:      QAudioSource | None         = None
-        self._audio_input_dev:   _AudioInputDevice | None   = None
+        self._audio_input_dev:   QIODevice | None = None
+        self._audio_accumulator: _AudioInputDevice | None = None
         self._audio_sink:        QAudioSink | None           = None
         self._audio_sink_io:     QIODevice | None            = None
         self._video_send_sock:   socket.socket | None        = None
@@ -265,8 +279,10 @@ class VideoCallEngine(QObject):
         self._video_send_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._audio_send_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
-        self._start_camera()
-        self._start_audio_input()
+        if not self._camera_muted:
+            self._start_camera()
+        if not self._mic_muted:
+            self._start_audio_input()
         self._start_audio_output()
         self._start_recv_loops()
 
@@ -278,46 +294,67 @@ class VideoCallEngine(QObject):
         if not self._running:
             return
         self._running = False
+        self._mix_timer.stop()
+        self._group_audio.clear()
         logger.info("VideoCallEngine.stop")
 
-        # 1. Camera
-        if self._camera:
-            self._camera.stop()
-            self._camera = None
+        # Stop ingress first so no new media callbacks arrive during teardown.
+        for recv in (self._video_recv, self._audio_recv):
+            if recv is not None:
+                self._safe_cleanup(recv.stop)
+        for thread in (self._video_recv_thread, self._audio_recv_thread):
+            if thread is not None:
+                self._safe_cleanup(thread.quit)
+                self._safe_cleanup(lambda t=thread: t.wait(1500))
 
-        # 2. Audio source (microphone)
-        if self._audio_source:
-            self._audio_source.stop()
-            self._audio_source = None
-        if self._audio_input_dev:
-            self._audio_input_dev.close()
-            self._audio_input_dev = None
-
-        # 3. Audio sink (speaker)
-        if self._audio_sink:
-            self._audio_sink.stop()
-            self._audio_sink    = None
+        self._release_camera()
+        self._stop_audio_input()
+        if self._audio_sink is not None:
+            self._safe_cleanup(self._audio_sink.stop)
+            self._audio_sink = None
             self._audio_sink_io = None
 
-        # 4. Recv workers + threads
-        for recv in (self._video_recv, self._audio_recv):
-            if recv:
-                recv.stop()
-        for thread in (self._video_recv_thread, self._audio_recv_thread):
-            if thread and thread.isRunning():
-                thread.quit()
-                thread.wait(2000)
-
-        # 5. Send sockets
         for sock in (self._video_send_sock, self._audio_send_sock):
-            if sock:
-                try:
-                    sock.close()
-                except OSError:
-                    pass
+            if sock is not None:
+                self._safe_cleanup(sock.close)
+        self._video_send_sock = None
+        self._audio_send_sock = None
 
         self.status_changed.emit("ended")
         logger.info("VideoCallEngine: fully stopped")
+
+    @staticmethod
+    def _safe_cleanup(callback) -> None:
+        try:
+            callback()
+        except Exception:
+            logger.exception("Media cleanup failed")
+
+    def _release_camera(self) -> None:
+        camera, self._camera = self._camera, None
+        capture, self._capture_session = self._capture_session, None
+        sink, self._video_sink = self._video_sink, None
+        if camera is not None:
+            self._safe_cleanup(camera.stop)
+        if capture is not None:
+            self._safe_cleanup(lambda: capture.setCamera(None))
+            self._safe_cleanup(lambda: capture.setVideoSink(None))
+        for obj in (camera, capture, sink):
+            if obj is not None:
+                self._safe_cleanup(obj.deleteLater)
+
+    def _stop_audio_input(self) -> None:
+        source, self._audio_source = self._audio_source, None
+        device, self._audio_input_dev = self._audio_input_dev, None
+        accumulator, self._audio_accumulator = self._audio_accumulator, None
+        # Native QIODevice belongs to QAudioSource and is invalid after stop().
+        if device is not None:
+            self._safe_cleanup(lambda: device.readyRead.disconnect(self._drain_audio_input))
+        if source is not None:
+            self._safe_cleanup(source.stop)
+            self._safe_cleanup(source.deleteLater)
+        if accumulator is not None:
+            self._safe_cleanup(accumulator.deleteLater)
 
     def set_peer(self, host: str, video_port: int, audio_port: int) -> None:
         """Gọi khi peer join phòng (phát hiện qua polling JOIN_CALL)."""
@@ -331,27 +368,73 @@ class VideoCallEngine(QObject):
                 host, video_port, audio_port,
             )
 
+    def set_peers(self, peers) -> None:
+        """Each role has a distinct advertised video port (one expert per interview)."""
+        self._group_mode = True
+        self._group_peers = {
+            int(peer["video_port"]): (str(peer["host"]), int(peer["video_port"]), int(peer["audio_port"]))
+            for peer in peers if peer.get("host") and peer.get("video_port") and peer.get("audio_port")
+        }
+        self._group_audio = {
+            port: self._group_audio.get(port, deque(maxlen=6)) for port in self._group_peers
+        }
+        if self._running and self._group_peers:
+            if not self._mix_timer.isActive():
+                self._mix_timer.start()
+        else:
+            self._mix_timer.stop()
+
+    def _tag(self, payload: bytes) -> bytes:
+        return b"SPM1" + struct.pack("!I", self._video_port) + payload
+
+    def _untag(self, payload: bytes):
+        if len(payload) < 8 or payload[:4] != b"SPM1":
+            return None, payload
+        return struct.unpack("!I", payload[4:8])[0], payload[8:]
+
+    def _mix_audio(self) -> None:
+        chunks = [queue.popleft() for queue in self._group_audio.values() if queue]
+        if not chunks:
+            return
+        samples = [struct.unpack("<" + "h" * (len(chunk)//2), chunk) for chunk in chunks]
+        mixed = [max(-32768, min(32767, sum(values))) for values in zip(*samples)]
+        self._play_pcm(struct.pack("<" + "h" * len(mixed), *mixed))
+
     # ══════════════════════════════════════════════════════════════════════
     # Camera (video capture)
     # ══════════════════════════════════════════════════════════════════════
 
     def _start_camera(self) -> None:
-        cameras = QMediaDevices.videoInputs()
-        if not cameras:
-            logger.warning("VideoCallEngine: no camera found")
-            self.error_occurred.emit("Không tìm thấy camera.")
+        if self._camera is not None or not self._running:
             return
+        try:
+            cameras = QMediaDevices.videoInputs()
+            if not cameras:
+                self._camera_muted = True
+                self.camera_error.emit("Không tìm thấy camera. Kiểm tra thiết bị hoặc quyền camera Windows.")
+                return
+            self._camera = QCamera(cameras[0], self)
+            self._video_sink = QVideoSink(self)
+            self._capture_session = QMediaCaptureSession(self)
+            self._capture_session.setCamera(self._camera)
+            self._capture_session.setVideoSink(self._video_sink)
+            self._video_sink.videoFrameChanged.connect(self._on_video_frame)
+            self._camera.errorOccurred.connect(self._on_camera_error)
+            self._last_vid_time = 0.0
+            self._camera.start()
+            logger.info("Camera: %s", cameras[0].description())
+        except Exception as exc:
+            self._camera_muted = True
+            self._release_camera()
+            self.camera_error.emit(f"Không mở được camera: {exc}")
 
-        self._camera        = QCamera(cameras[0])
-        self._video_sink    = QVideoSink(self)
-        self._capture_session = QMediaCaptureSession(self)
-        self._capture_session.setCamera(self._camera)
-        self._capture_session.setVideoSink(self._video_sink)
-        self._video_sink.videoFrameChanged.connect(self._on_video_frame)
-        self._camera.start()
-        logger.info("Camera: %s", cameras[0].description())
+    def _on_camera_error(self, error, message: str) -> None:
+        if not self._running or self._camera_muted:
+            return
+        self._camera_muted = True
+        self.camera_error.emit(message or "Camera không khả dụng.")
 
-    @Slot()
+    @Slot(QVideoFrame)
     def _on_video_frame(self, frame) -> None:
         """Capture frame từ camera → JPEG → UDP → peer."""
         if not self._running or self._camera_muted:
@@ -376,6 +459,8 @@ class VideoCallEngine(QObject):
                 Qt_SmoothTransformation,
             )
 
+        self.local_frame_ready.emit(img)
+
         # Encode to JPEG in memory
         ba = QByteArray()
         buf = QBuffer(ba)
@@ -386,7 +471,11 @@ class VideoCallEngine(QObject):
             return
 
         jpeg = bytes(ba)
-        if jpeg and self._peer_host and self._peer_video and self._video_send_sock:
+        if jpeg and self._group_mode and self._video_send_sock:
+            if len(jpeg) + 8 + HEADER_SIZE <= 65507:
+                for host, video, _audio in self._group_peers.values():
+                    _send_packet(self._video_send_sock, (host, video), self._tag(jpeg))
+        elif jpeg and self._peer_host and self._peer_video and self._video_send_sock:
             _send_packet(
                 self._video_send_sock,
                 (self._peer_host, self._peer_video),
@@ -414,25 +503,51 @@ class VideoCallEngine(QObject):
             return
 
         fmt = self._audio_format()
-        # QAudioSource is the PySide6/Qt6 name for QAudioInput in Qt5
-        self._audio_source    = QAudioSource(mics[0], fmt, self)
-        self._audio_input_dev = _AudioInputDevice(self)
-        self._audio_input_dev.open(QIODevice.OpenModeFlag.WriteOnly)
-        self._audio_input_dev.chunk_ready.connect(self._on_audio_chunk)
-
-        # Start capture: QAudioSource writes PCM into our QIODevice
-        self._audio_source.start(self._audio_input_dev)
+        # Use the native device returned by QAudioSource.start(). This avoids
+        # PySide's version-dependent virtual writeData(data, length) binding.
+        try:
+            self._audio_source = QAudioSource(mics[0], fmt, self)
+            self._audio_accumulator = _AudioInputDevice(self)
+            self._audio_accumulator.chunk_ready.connect(self._on_audio_chunk)
+            self._audio_input_dev = self._audio_source.start()
+            if self._audio_input_dev is None:
+                raise RuntimeError("QAudioSource.start() không trả thiết bị thu âm.")
+            self._audio_input_dev.readyRead.connect(self._drain_audio_input)
+            self._drain_audio_input()
+        except Exception as exc:
+            self._mic_muted = True
+            self._stop_audio_input()
+            self.error_occurred.emit(f"Không mở được microphone: {exc}")
+            logger.warning("Microphone startup failed: %s", exc)
+            return
         logger.info(
             "AudioSource started: %s  chunk=%d bytes",
             mics[0].description(), AUDIO_CHUNK_BYTES,
         )
+
+    @Slot()
+    def _drain_audio_input(self) -> None:
+        device = self._audio_input_dev
+        accumulator = self._audio_accumulator
+        if not self._running or self._mic_muted or device is None or accumulator is None:
+            return
+        try:
+            data = bytes(device.readAll())
+        except (RuntimeError, TypeError) as exc:
+            logger.warning("Microphone read failed: %s", exc)
+            return
+        if data:
+            accumulator.writeData(data)
 
     @Slot(bytes)
     def _on_audio_chunk(self, pcm: bytes) -> None:
         """PCM chunk ready → gửi đến peer."""
         if not self._running or self._mic_muted:
             return
-        if self._peer_host and self._peer_audio and self._audio_send_sock:
+        if self._group_mode and self._audio_send_sock:
+            for host, _video, audio in self._group_peers.values():
+                _send_packet(self._audio_send_sock, (host, audio), self._tag(pcm))
+        elif self._peer_host and self._peer_audio and self._audio_send_sock:
             _send_packet(
                 self._audio_send_sock,
                 (self._peer_host, self._peer_audio),
@@ -499,14 +614,24 @@ class VideoCallEngine(QObject):
     @Slot(bytes)
     def _on_remote_video(self, jpeg: bytes) -> None:
         """JPEG bytes từ peer → QImage → signal → UI render."""
+        port, jpeg = self._untag(jpeg)
+        if self._group_mode and port not in self._group_peers:
+            return
         img = QImage()
-        if img.loadFromData(jpeg, "JPEG") and not img.isNull():
+        if self._running and img.loadFromData(jpeg, "JPEG") and not img.isNull():
+            if port is not None:
+                self.participant_frame_ready.emit(port, img)
             self.remote_frame_ready.emit(img)
 
     @Slot(bytes)
     def _on_remote_audio(self, pcm: bytes) -> None:
         """PCM bytes từ peer → phát loa."""
-        self._play_pcm(pcm)
+        port, pcm = self._untag(pcm)
+        if self._group_mode:
+            if port in self._group_audio and len(pcm) == AUDIO_CHUNK_BYTES:
+                self._group_audio[port].append(pcm)
+        else:
+            self._play_pcm(pcm)
         self.remote_audio_ready.emit(pcm)
 
     # ══════════════════════════════════════════════════════════════════════
@@ -515,16 +640,18 @@ class VideoCallEngine(QObject):
 
     def toggle_camera(self, muted: bool) -> None:
         self._camera_muted = muted
-        if self._camera:
-            if muted:
-                self._camera.stop()
-                logger.info("Camera muted")
-            else:
-                self._camera.start()
-                logger.info("Camera unmuted")
+        if muted:
+            self._release_camera()
+        elif self._running:
+            self._release_camera()
+            self._start_camera()
 
     def toggle_mic(self, muted: bool) -> None:
         self._mic_muted = muted
+        if muted:
+            self._stop_audio_input()
+        elif self._running and self._audio_source is None:
+            self._start_audio_input()
         logger.info("Mic %s", "muted" if muted else "unmuted")
 
     @property
@@ -537,7 +664,7 @@ class VideoCallEngine(QObject):
 
     @property
     def has_microphone(self) -> bool:
-        return self._audio_source is not None
+        return self._audio_source is not None and self._audio_input_dev is not None
 
 
 # ── Qt enum aliases (avoid import of Qt at module top to keep headless tests fast) ──
@@ -549,3 +676,4 @@ try:
 except ImportError:
     Qt_KeepAspectRatio      = 1   # fallback for unit tests without display
     Qt_SmoothTransformation = 1
+

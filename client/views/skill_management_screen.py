@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QFormLayout,
+    QHeaderView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -131,7 +132,11 @@ class SkillManagementScreen(QWidget):
         self._on_back_cb = callback
 
     def _setup_ui(self) -> None:
-        self.setStyleSheet(f"background:{COLOR_OFF_WHITE};")
+        self.setObjectName("ManagementPage")
+        self.setStyleSheet(f"QWidget#ManagementPage {{ background:{COLOR_OFF_WHITE}; }}"
+                           "QLabel {background:transparent;border:none;}"
+                           "QPushButton {min-height:0px;}"
+                           "QLineEdit, QComboBox {min-height:0px;padding:7px 10px;}")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 28, 32, 28)
         layout.setSpacing(12)
@@ -150,7 +155,7 @@ class SkillManagementScreen(QWidget):
         layout.addLayout(header)
 
         subtitle = QLabel(
-            "Quản lý danh mục kỹ năng qua Admin Controller; có thể ngừng sử "
+            "Duy trì danh mục kỹ năng chuẩn; có thể ngừng sử "
             "dụng thay vì xóa vật lý."
         )
         subtitle.setWordWrap(True)
@@ -178,6 +183,10 @@ class SkillManagementScreen(QWidget):
         self._table.setHorizontalHeaderLabels(
             ["Mã", "Tên kỹ năng", "Danh mục", "Cấp độ", "Trạng thái"]
         )
+        self._table.setAlternatingRowColors(True)
+        self._table.setShowGrid(False)
+        self._table.verticalHeader().hide()
+        self._table.verticalHeader().setDefaultSectionSize(44)
         self._table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
@@ -185,19 +194,27 @@ class SkillManagementScreen(QWidget):
             QAbstractItemView.SelectionMode.SingleSelection
         )
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._table.horizontalHeader().setStretchLastSection(True)
+        header = self._table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self._table.itemSelectionChanged.connect(self._selection_changed)
         content.addWidget(self._table, stretch=3)
 
         form = QWidget()
+        form.setObjectName("SkillEditor")
         form_layout = QVBoxLayout(form)
         form_layout.setContentsMargins(16, 12, 16, 12)
         form_layout.setSpacing(10)
         form.setStyleSheet(
-            f"background:{COLOR_WHITE};border:1px solid {COLOR_LIGHT_GRAY};"
-            "border-radius:10px;"
+            f"QWidget#SkillEditor {{background:{COLOR_WHITE};border:1px solid {COLOR_LIGHT_GRAY};"
+            "border-radius:10px;}"
         )
-        form_layout.addWidget(QLabel("Thông tin kỹ năng"))
+        form_title = QLabel("Thông tin kỹ năng")
+        form_title.setStyleSheet("font-size:17px;font-weight:700;color:#102A43;")
+        form_layout.addWidget(form_title)
         fields = QFormLayout()
         self._name_input = QLineEdit()
         self._category_input = QLineEdit()
@@ -238,7 +255,13 @@ class SkillManagementScreen(QWidget):
         ):
             form_layout.addWidget(button)
         form_layout.addStretch()
-        content.addWidget(form, stretch=2)
+        from PySide6.QtWidgets import QScrollArea, QFrame
+        editor_scroll = QScrollArea()
+        editor_scroll.setWidgetResizable(True)
+        editor_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        editor_scroll.setMinimumWidth(300)
+        editor_scroll.setWidget(form)
+        content.addWidget(editor_scroll, stretch=2)
         layout.addLayout(content, stretch=1)
         self._edit_button.setEnabled(False)
         self._toggle_active_button.setEnabled(False)
@@ -303,6 +326,10 @@ class SkillManagementScreen(QWidget):
                 item = QTableWidgetItem(value)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, skill.id)
+                item.setToolTip(value)
+                if column == 4:
+                    from PySide6.QtGui import QColor
+                    item.setForeground(QColor("#087F5B" if value in ("Đang hoạt động", "Đang dùng") else "#9A3412"))
                 self._table.setItem(row, column, item)
         self._selection_changed()
 
@@ -421,3 +448,4 @@ class SkillManagementScreen(QWidget):
     def _handle_back(self) -> None:
         if self._on_back_cb is not None:
             self._on_back_cb()
+

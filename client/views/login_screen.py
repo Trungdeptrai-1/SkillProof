@@ -14,10 +14,11 @@ from PySide6.QtGui     import (
 from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QLabel,
     QPushButton, QLineEdit, QFrame, QSizePolicy,
-    QGraphicsOpacityEffect,
+    QGraphicsOpacityEffect, QCheckBox, QComboBox,
 )
 
 from client.components.password_field import PasswordField
+from client.network.saved_logins import SavedLogins
 from app.utils.constants import (
     APP_NAME, APP_VERSION,
     COLOR_NAVY_DARK, COLOR_NAVY, COLOR_NAVY_MID, COLOR_NAVY_LIGHT,
@@ -27,8 +28,9 @@ from app.utils.constants import (
     COLOR_SUCCESS, COLOR_ERROR,
     WELCOME_WIDTH, WELCOME_HEIGHT,
 )
-from app.utils.styles import primary_button_style
-from server.controllers.auth_controller import auth_controller
+from app.utils.styles import primary_button_style, secondary_button_style
+from client.network.desktop_tcp_session import DesktopTcpSession
+from app.models.user_model import UserModel
 from server.services.auth_service import LoginResult
 
 
@@ -47,21 +49,9 @@ class _LoginBrandPanel(QWidget):
     def paintEvent(self, event):  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        gradient = QLinearGradient(0, 0, 0, self.height())
-        gradient.setColorAt(0.0, QColor(COLOR_NAVY_DARK))
-        gradient.setColorAt(0.5, QColor(COLOR_NAVY))
-        gradient.setColorAt(1.0, QColor(COLOR_NAVY_MID))
         path = QPainterPath()
         path.addRect(0, 0, self.width(), self.height())
-        painter.fillPath(path, QBrush(gradient))
-        # Vòng tròn trang trí
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor(255, 255, 255, 10)))
-        painter.drawEllipse(-60, -60, 300, 300)
-        painter.setBrush(QBrush(QColor(255, 255, 255, 6)))
-        painter.drawEllipse(self.width() - 140, self.height() - 180, 260, 260)
-        painter.setBrush(QBrush(QColor(46, 134, 222, 35)))
-        painter.drawEllipse(30, self.height() - 100, 160, 160)
+        painter.fillPath(path, QBrush(QColor(COLOR_NAVY_DARK)))
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -117,9 +107,9 @@ class _LoginBrandPanel(QWidget):
 
         # Tính năng nhanh
         features = [
-            ("🎯", "Đánh giá năng lực chuyên nghiệp"),
-            ("📜", "Cấp chứng nhận kỹ năng"),
-            ("📊", "Theo dõi lộ trình học tập"),
+            ("01", "Đánh giá năng lực chuyên nghiệp"),
+            ("02", "Cấp chứng nhận kỹ năng"),
+            ("03", "Theo dõi lộ trình học tập"),
         ]
         for icon, text in features:
             row = QWidget()
@@ -154,11 +144,21 @@ class _LoginFormPanel(QWidget):
     # Signal nội bộ để báo đăng nhập thành công lên LoginScreen
     login_success = Signal(object)   # payload: UserModel
     go_register = Signal()
+    login_thread_success = Signal(object)
+    login_thread_error = Signal(str)
+    server_check_result = Signal(bool, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setStyleSheet(f"background-color: {COLOR_OFF_WHITE};")
+        self.login_thread_success.connect(self._handle_login_thread_success)
+        self.login_thread_error.connect(self._handle_login_thread_error)
+        self.server_check_result.connect(self._handle_server_check_result)
+        self._saved_logins = SavedLogins()
+        self._filled_identity = None
+        self._pending_login = None
         self._setup_ui()
+        self._refresh_saved_accounts()
 
     def _setup_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -181,7 +181,7 @@ class _LoginFormPanel(QWidget):
         card.setFixedWidth(400)
 
         card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(40, 36, 40, 36)
+        card_layout.setContentsMargins(32, 24, 32, 24)
         card_layout.setSpacing(0)
 
         # ── Tiêu đề form ──────────────────────────────────────────────────────
@@ -193,7 +193,48 @@ class _LoginFormPanel(QWidget):
         subheading.setStyleSheet(f"color:{COLOR_TEXT_MUTED}; font-size:13px; margin-top:4px;")
         card_layout.addWidget(subheading)
 
-        card_layout.addSpacing(28)
+        card_layout.addSpacing(16)
+
+        server_row = QHBoxLayout()
+        server_row.addWidget(QLabel("Máy chủ"))
+        server_row.addStretch()
+        card_layout.addLayout(server_row)
+        server_inputs = QHBoxLayout()
+        self._host_input = QLineEdit("127.0.0.1")
+        self._host_input.setMinimumHeight(44)
+        self._host_input.setStyleSheet(self._input_style())
+        self._port_input = QLineEdit("5055")
+        self._port_input.setMinimumHeight(44)
+        self._port_input.setMaximumWidth(100)
+        self._port_input.setStyleSheet(self._input_style())
+        server_inputs.addWidget(self._host_input, 1)
+        server_inputs.addWidget(self._port_input)
+        card_layout.addLayout(server_inputs)
+        self._check_server_btn = QPushButton("Kiểm tra kết nối")
+        self._check_server_btn.setMinimumHeight(36)
+        self._check_server_btn.setStyleSheet(
+            secondary_button_style(font_size=12, padding="7px 12px")
+        )
+        self._check_server_btn.clicked.connect(self._check_server)
+        card_layout.addWidget(self._check_server_btn)
+        card_layout.addSpacing(10)
+
+        self._saved_account = QComboBox()
+        self._saved_account.setMinimumHeight(36)
+        self._saved_account.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._saved_account.setMinimumContentsLength(16)
+        self._saved_account.setToolTip("Chọn tài khoản đã lưu cho máy chủ này")
+        self._saved_account.activated.connect(self._select_saved_account)
+        self._forget_btn = QPushButton("Xóa lưu")
+        self._forget_btn.setMinimumHeight(36)
+        self._forget_btn.setToolTip("Xóa mật khẩu đã lưu trên máy này, không xóa tài khoản")
+        self._forget_btn.setStyleSheet(secondary_button_style(font_size=12, padding="4px 8px"))
+        self._forget_btn.clicked.connect(self._forget_saved_account)
+        saved_row = QHBoxLayout()
+        saved_row.addWidget(self._saved_account, 1)
+        saved_row.addWidget(self._forget_btn)
+        card_layout.addLayout(saved_row)
+        card_layout.addSpacing(10)
 
         # ── Email ─────────────────────────────────────────────────────────────
         email_label = QLabel("Email")
@@ -227,7 +268,18 @@ class _LoginFormPanel(QWidget):
         self._password_input = self._password_field.line_edit
         self._password_input.returnPressed.connect(self._on_login_clicked)
         card_layout.addWidget(self._password_field)
-        card_layout.addSpacing(20)
+        card_layout.addSpacing(8)
+        self._remember_password = QCheckBox("Ghi nhớ mật khẩu trên máy này")
+        self._remember_password.setStyleSheet(f"color:{COLOR_TEXT_DARK}; background:transparent; border:none;")
+        self._remember_password.setToolTip("Chỉ lưu sau khi đăng nhập thành công; không dùng trên máy dùng chung.")
+        self._remember_password.setEnabled(self._saved_logins.available)
+        if not self._saved_logins.available:
+            self._remember_password.setToolTip("Tính năng lưu mật khẩu hỗ trợ Windows.")
+        card_layout.addWidget(self._remember_password)
+        card_layout.addSpacing(12)
+        self._host_input.textChanged.connect(self._saved_endpoint_changed)
+        self._port_input.textChanged.connect(self._saved_endpoint_changed)
+        self._email_input.textChanged.connect(self._saved_identity_changed)
 
         # ── Nút đăng nhập ─────────────────────────────────────────────────────
         self._login_btn = QPushButton("Đăng nhập")
@@ -334,8 +386,90 @@ class _LoginFormPanel(QWidget):
         self._email_input.setStyleSheet(self._input_style(error=False))
         self._password_field.set_text_color(COLOR_TEXT_DARK)
 
+    def _saved_endpoint(self):
+        try:
+            host = self._host_input.text().strip().lower()
+            port = int(self._port_input.text().strip())
+            if host and 1 <= port <= 65535:
+                return host, port
+        except ValueError:
+            pass
+        return None
+
+    def _refresh_saved_accounts(self):
+        endpoint = self._saved_endpoint()
+        try:
+            accounts = self._saved_logins.accounts(*endpoint) if endpoint else []
+        except OSError:
+            accounts = []
+        self._saved_account.clear()
+        self._saved_account.addItem("Chọn tài khoản đã lưu", None)
+        for email in accounts:
+            self._saved_account.addItem(email, email)
+        self._saved_account.setEnabled(bool(accounts))
+        self._forget_btn.setEnabled(False)
+
+    def _saved_identity_changed(self, *_):
+        identity = (*self._saved_endpoint(), self._email_input.text().strip().lower()) if self._saved_endpoint() else None
+        if self._filled_identity is not None and self._filled_identity != identity:
+            self._filled_identity = None
+            self._password_input.clear()
+            self._remember_password.setChecked(False)
+            self._saved_account.setCurrentIndex(0)
+            self._forget_btn.setEnabled(False)
+
+    def _saved_endpoint_changed(self, *_):
+        self._saved_identity_changed()
+        self._refresh_saved_accounts()
+
+    def _select_saved_account(self, index):
+        email = self._saved_account.itemData(index)
+        endpoint = self._saved_endpoint()
+        if not email or not endpoint:
+            if self._filled_identity is not None:
+                self._password_input.clear()
+                self._remember_password.setChecked(False)
+                self._filled_identity = None
+            self._forget_btn.setEnabled(False)
+            return
+        try:
+            password = self._saved_logins.load(*endpoint, email)
+        except (OSError, ValueError, TypeError):
+            self._password_input.clear()
+            self._filled_identity = None
+            self._remember_password.setChecked(False)
+            self._forget_btn.setEnabled(True)
+            self._show_message("Không đọc được mật khẩu đã lưu. Hãy nhập lại mật khẩu.")
+            return
+        self._filled_identity = None
+        self._email_input.setText(email)
+        self._password_input.setText(password)
+        self._password_field.reset_visibility()
+        self._filled_identity = (*endpoint, email)
+        self._remember_password.setChecked(True)
+        self._forget_btn.setEnabled(True)
+        self._clear_message()
+
+    def _forget_saved_account(self):
+        endpoint = self._saved_endpoint()
+        email = self._saved_account.currentData()
+        if not endpoint or not email:
+            return
+        try:
+            self._saved_logins.forget(*endpoint, email)
+        except OSError:
+            self._show_message("Không thể xóa mật khẩu đã lưu.")
+            return
+        self._filled_identity = None
+        self._password_input.clear()
+        self._remember_password.setChecked(False)
+        self._refresh_saved_accounts()
+        self._show_message("Đã xóa mật khẩu lưu trên máy này.", is_error=False)
+
     def _on_login_clicked(self) -> None:
         """Xử lý nhấn nút Đăng nhập."""
+        if not self._login_btn.isEnabled():
+            return
         self._reset_input_styles()
         self._clear_message()
 
@@ -346,35 +480,113 @@ class _LoginFormPanel(QWidget):
         self._login_btn.setEnabled(False)
         self._login_btn.setText("Đang xử lý...")
 
-        # Gọi controller xác thực
-        result = auth_controller.login(email, password)
+        host = self._host_input.text().strip()
+        try:
+            port = int(self._port_input.text().strip())
+            if not (1 <= port <= 65535):
+                raise ValueError
+        except ValueError:
+            self._login_btn.setEnabled(True)
+            self._login_btn.setText("Đăng nhập")
+            self._show_message("Port máy chủ không hợp lệ.")
+            return
 
-        # Re-enable nút
+        self._pending_login = (host, port, email, password) if self._remember_password.isChecked() else None
+        session = DesktopTcpSession.instance()
+        session.configure(host, port)
+
+        def on_success() -> None:
+            data = session.get_user()
+            user = UserModel(
+                id=int(data.get("user_id", data.get("id", 0))),
+                username=str(data.get("username") or data.get("email") or ""),
+                email=str(data.get("email") or email),
+                full_name=str(data.get("full_name") or ""),
+                role=str(data.get("role") or ""),
+                avatar_path=None,
+                is_active=True,
+                created_at="",
+                updated_at="",
+            )
+            self.login_thread_success.emit(user)
+
+        def on_error(message: str) -> None:
+            self.login_thread_error.emit(message)
+
+        session.connect_async(
+            email,
+            password,
+            host=host,
+            port=port,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
+    def _handle_login_thread_success(self, user: UserModel) -> None:
+        pending, self._pending_login = self._pending_login, None
+        saved_ok = True
+        if pending is not None:
+            try:
+                self._saved_logins.save(*pending)
+            except (OSError, ValueError):
+                saved_ok = False
+        self._filled_identity = None
         self._login_btn.setEnabled(True)
         self._login_btn.setText("Đăng nhập")
+        self._password_input.clear()
+        self._show_message(
+            (f"Đăng nhập thành công! Xin chào {user.display_name}." if saved_ok
+             else "Đăng nhập thành công nhưng không lưu được mật khẩu."),
+            is_error=not saved_ok,
+        )
+        QTimer.singleShot(400, lambda: self.login_success.emit(user))
 
-        if result.success:
-            self._show_message(f"Đăng nhập thành công! Xin chào {result.user.display_name}.", is_error=False)
-            # Xóa password khỏi input ngay sau khi đăng nhập
-            self._password_input.clear()
-            # Delay nhỏ để user thấy thông báo trước khi chuyển màn hình
-            QTimer.singleShot(400, lambda: self.login_success.emit(result.user))
-        else:
-            # Highlight field lỗi
-            if result.status in (LoginResult.EMPTY_EMAIL, LoginResult.INVALID_EMAIL_FORMAT,
-                                  LoginResult.USER_NOT_FOUND):
-                self._set_input_error("email")
-            elif result.status == LoginResult.EMPTY_PASSWORD:
-                self._set_input_error("password")
-            elif result.status == LoginResult.WRONG_PASSWORD:
-                self._set_input_error("password")
+    def _handle_login_thread_error(self, message: str) -> None:
+        self._pending_login = None
+        self._login_btn.setEnabled(True)
+        self._login_btn.setText("Đăng nhập")
+        text = str(message)
+        lower = text.lower()
+        if "mật khẩu" in lower or "password" in lower:
+            self._set_input_error("password")
+        elif "email" in lower:
+            self._set_input_error("email")
+        elif "refused" in lower or "chưa chạy" in lower:
+            text = "Không thể kết nối máy chủ. Kiểm tra địa chỉ IP, Port và trạng thái Server."
+        elif "timeout" in lower or "time out" in lower:
+            text = "Máy chủ không phản hồi trong thời gian chờ."
+        self._show_message(text)
 
-            self._show_message(result.message)
+    def _check_server(self) -> None:
+        host = self._host_input.text().strip()
+        try:
+            port = int(self._port_input.text().strip())
+            if not (1 <= port <= 65535):
+                raise ValueError
+        except ValueError:
+            self._show_message("Địa chỉ Server hoặc Port không hợp lệ.")
+            return
+        self._check_server_btn.setEnabled(False)
+        self._check_server_btn.setText("Đang kiểm tra...")
+
+        def result(success: bool, message: str) -> None:
+            self.server_check_result.emit(success, message)
+
+        DesktopTcpSession.instance().check_server_async(host, port, result)
+
+    def _handle_server_check_result(self, success: bool, message: str) -> None:
+        self._check_server_btn.setEnabled(True)
+        self._check_server_btn.setText("Kiểm tra kết nối")
+        self._show_message(message, is_error=not success)
 
     def reset_form(self) -> None:
         """Reset form về trạng thái ban đầu."""
+        self._pending_login = None
+        self._filled_identity = None
         self._email_input.clear()
         self._password_input.clear()
+        self._remember_password.setChecked(False)
+        self._refresh_saved_accounts()
         self._reset_input_styles()
         self._clear_message()
         self._password_field.reset_visibility()

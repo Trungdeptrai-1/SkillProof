@@ -138,7 +138,8 @@ class ExamMonitorScreen(QWidget):
         self._camera_placeholder.setWordWrap(True)
         self._camera_placeholder.setStyleSheet(f"color:{COLOR_TEXT_MUTED};")
         self._camera_preview_stack = QStackedWidget()
-        self._camera_preview_stack.setMinimumHeight(150)
+        self._camera_preview_stack.setMinimumHeight(180)
+        self._camera_preview_stack.setMaximumHeight(360)
         self._camera_preview_stack.addWidget(self._camera_placeholder)
         self._camera_preview_stack.addWidget(self._camera_preview)
         layout.addWidget(self._camera_preview_stack)
@@ -276,7 +277,7 @@ class ExamMonitorScreen(QWidget):
         confirmation = QMessageBox.question(
             self,
             "Lưu sự kiện focus",
-            "Ứng dụng sẽ ghi thời điểm cửa sổ mất focus vào SQLite cùng phiên "
+            "Ứng dụng sẽ gửi thời điểm cửa sổ mất focus về máy chủ cùng phiên "
             "thi. Thao tác này chỉ bật theo dõi focus; camera và ghi video "
             "có consent riêng. Tiếp tục?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -351,7 +352,7 @@ class ExamMonitorScreen(QWidget):
         result = self._controller.record_focus_lost(self._session.id)
         if not result.success:
             self._status.set_status(
-                result.message or "Không thể lưu sự kiện focus vào SQLite.", "error"
+                result.message or "Không thể gửi sự kiện mất focus về máy chủ.", "error"
             )
             return
         timestamp = QDateTime.currentDateTime().toString("yyyy-MM-dd HH:mm:ss")
@@ -606,6 +607,7 @@ class ExamMonitorScreen(QWidget):
             )
 
     def _stop_monitoring(self, *, finish_session: bool = True) -> None:
+        self._timer.stop()
         was_monitoring = self._monitoring
         if self._monitoring and self._application is not None:
             self._application.removeEventFilter(self)
@@ -632,13 +634,13 @@ class ExamMonitorScreen(QWidget):
 
     def hideEvent(self, event):  # noqa: N802
         self._timer.stop()
-        self._stop_monitoring(finish_session=False)
+        self._stop_monitoring()
         self._stop_camera()
         super().hideEvent(event)
 
     def closeEvent(self, event):  # noqa: N802
         self._timer.stop()
-        self._stop_monitoring(finish_session=False)
+        self._stop_monitoring()
         self._stop_camera()
         super().closeEvent(event)
 
@@ -649,7 +651,7 @@ class ExamMonitorScreen(QWidget):
 
     def _handle_back(self) -> None:
         self._timer.stop()
-        self._stop_monitoring(finish_session=False)
+        self._stop_monitoring()
         self._stop_camera()
         if self._on_back_cb is not None:
             self._on_back_cb()

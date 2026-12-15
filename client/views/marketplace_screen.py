@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
     QTextEdit, QTableWidget, QTableWidgetItem, QHeaderView, QComboBox,
     QTabWidget, QMessageBox, QCheckBox, QAbstractItemView, QDateTimeEdit,
-    QListWidget, QListWidgetItem, QFrame, QSizePolicy, QScrollArea,
+    QListWidget, QListWidgetItem, QFrame, QSizePolicy, QScrollArea, QDialog,
 )
 from server.controllers.marketplace_controller import MarketplaceController
 from server.controllers.direct_invitation_controller import DirectInvitationController
@@ -15,20 +15,25 @@ from client.components.candidate_marketplace_cards import list_card, status_labe
 
 
 STYLE = """
-QWidget#MarketplaceRoot { background: #F4F7FB; color: #172B4D; font-family: 'Segoe UI'; }
+QWidget#MarketplaceRoot { background: #F1F5F9; color: #0F172A; font-family: 'Segoe UI'; }
 QLabel { background: transparent; border: none; }
 QCheckBox { background: transparent; spacing: 10px; color: #334155; }
-QLabel#PageTitle { font-size: 26px; font-weight: 700; color: #12233F; }
-QLabel#SectionTitle { font-size: 15px; font-weight: 650; color: #172B4D; }
+QLabel#PageTitle { font-size: 24px; font-weight: 700; color: #102A43; }
+QLabel#SectionTitle { font-size: 15px; font-weight: 650; color: #0F172A; }
 QLabel#Status { color: #475569; font-size: 12px; }
 QLineEdit, QTextEdit, QComboBox, QDateTimeEdit { background: white; border: 1px solid #D8E1ED;
     border-radius: 9px; padding: 10px; font-size: 13px; color: #172B4D; selection-background-color: #D9E9FF; }
 QLineEdit:focus, QTextEdit:focus, QComboBox:focus, QDateTimeEdit:focus { border: 1px solid #3185D9; }
-QPushButton { background: white; color: #1E4D7B; border: 1px solid #D8E1ED;
-    border-radius: 9px; padding: 10px 16px; font-weight: 600; }
+QPushButton { min-height: 0px; background: white; color: #1E4D7B; border: 1px solid #D8E1ED;
+    border-radius: 8px; padding: 5px 12px; font-weight: 600; }
 QPushButton:hover { background: #EFF6FF; }
 QPushButton#Primary { background: #2563EB; color: white; border: none; }
 QPushButton#Primary:hover { background: #1D4ED8; }
+QPushButton:disabled, QPushButton#Primary:disabled {
+    background: #F0F4F8; color: #8493A5; border: 1px solid #DFE6EE; }
+QScrollArea#CandidateDetailScroll { background: transparent; border: none; }
+QLabel#ApplicationCount { color: #334E68; font-weight: 600; }
+
 QTableWidget { background: white; alternate-background-color: #F7F9FC;
     border: 1px solid #DCE5F1; border-radius: 10px; gridline-color: #EDF1F7;
     color: #172B4D; selection-background-color: #E3F0FF; selection-color: #102A46; }
@@ -84,7 +89,8 @@ QLabel#TalentEmpty { color: #5E738E; font-size: 13px; background: transparent; }
 
 def button(label: str, callback, primary: bool = False) -> QPushButton:
     widget = QPushButton(label)
-    widget.setMinimumHeight(37)
+    widget.setFixedHeight(42)
+    widget.setCursor(Qt.CursorShape.PointingHandCursor)
     if primary:
         widget.setObjectName("Primary")
     widget.clicked.connect(callback)
@@ -167,8 +173,8 @@ class MarketplaceScreen(QWidget):
 
     def _setup(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(36, 30, 36, 24)
-        outer.setSpacing(20)
+        outer.setContentsMargins(28, 22, 28, 20)
+        outer.setSpacing(12)
         header = QHBoxLayout()
         title = QLabel(
             "Khám phá cơ hội việc làm" if self.role == "candidate"
@@ -261,7 +267,8 @@ class MarketplaceScreen(QWidget):
         actions.addWidget(button("Lưu", self._save_selected))
         actions.addWidget(button("Bỏ lưu", self._unsave_selected))
         actions.addStretch()
-        actions.addWidget(button("Ứng tuyển ngay", self._apply_selected, True))
+        self.apply_button = button("Ứng tuyển ngay", self._apply_selected, True)
+        actions.addWidget(self.apply_button)
         detail_layout.addLayout(actions)
         columns.addWidget(details_panel, 6)
         layout.addLayout(columns, 1)
@@ -270,13 +277,18 @@ class MarketplaceScreen(QWidget):
         # Candidate journey tabs: feed-based navigation + contextual action panels.
         mine = QWidget()
         mine_layout = QVBoxLayout(mine)
-        mine_layout.setSpacing(15)
+        mine_layout.setSpacing(10)
         mine_layout.addWidget(self._candidate_section_heading(
             "Đơn ứng tuyển của tôi",
             "Theo dõi tiến độ xét duyệt hồ sơ, phản hồi đề nghị tuyển dụng và quản lý đơn."
         ))
-        mine_layout.addWidget(button("Làm mới đơn ứng tuyển", self._load_applications),
-                              alignment=Qt.AlignmentFlag.AlignRight)
+        mine_toolbar = QHBoxLayout()
+        self._application_count = QLabel("Đang tải hồ sơ…")
+        self._application_count.setObjectName("ApplicationCount")
+        mine_toolbar.addWidget(self._application_count)
+        mine_toolbar.addStretch()
+        mine_toolbar.addWidget(button("Làm mới đơn ứng tuyển", self._load_applications))
+        mine_layout.addLayout(mine_toolbar)
         self.apps_table = table(["ID", "Vị trí", "Công ty", "Trạng thái",
                                  "Ngày ứng tuyển", "Phản hồi tuyển dụng", "Trả lời đề nghị"])
         self.apps_feed, apps_panel, apps_detail, self.apps_heading, self.apps_summary = self._candidate_feed_sections(
@@ -285,7 +297,12 @@ class MarketplaceScreen(QWidget):
         self.apps_table.itemSelectionChanged.connect(
             lambda: self._candidate_model_selected("applications")
         )
+        self._offer_hint = QLabel("Chọn hồ sơ để xem thao tác phù hợp.")
+        self._offer_hint.setObjectName("CandidateDetailBody")
+        self._offer_hint.setWordWrap(True)
+        apps_detail.addWidget(self._offer_hint)
         apps_actions = QVBoxLayout()
+        apps_actions.setSpacing(10)
         self.withdraw_button = button("Rút đơn ứng tuyển", self._withdraw_selected)
         self.accept_offer_button = button(
             "Chấp nhận đề nghị", lambda: self._respond_selected_offer(True), True
@@ -297,6 +314,9 @@ class MarketplaceScreen(QWidget):
         apps_actions.addWidget(self.accept_offer_button)
         apps_actions.addWidget(self.decline_offer_button)
         apps_detail.addLayout(apps_actions)
+        if hasattr(self.controller, "share_application_documents"):
+            self._shared_documents_button = button("Tài liệu đã chia sẻ", self._manage_shared_documents)
+            apps_detail.addWidget(self._shared_documents_button)
         apps_detail.addStretch()
         self._candidate_feed_layout(mine_layout, self.apps_feed, apps_panel)
         self.tabs.addTab(mine, "Đơn ứng tuyển của tôi")
@@ -424,7 +444,7 @@ class MarketplaceScreen(QWidget):
         panel.setMaximumWidth(520)
         side = QVBoxLayout(panel)
         side.setContentsMargins(23, 22, 23, 22)
-        side.setSpacing(14)
+        side.setSpacing(10)
         title = QLabel(heading)
         title.setObjectName("CandidateDetailHeading")
         title.setWordWrap(True)
@@ -440,7 +460,14 @@ class MarketplaceScreen(QWidget):
         row = QHBoxLayout()
         row.setSpacing(18)
         row.addWidget(feed, 5)
-        row.addWidget(panel, 4)
+        detail_scroll = QScrollArea()
+        detail_scroll.setObjectName("CandidateDetailScroll")
+        detail_scroll.setWidgetResizable(True)
+        detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panel.setMaximumWidth(16777215)
+        detail_scroll.setWidget(panel)
+        row.addWidget(detail_scroll, 4)
         parent.addLayout(row, 1)
 
     def _candidate_model_selected(self, kind: str) -> None:
@@ -495,6 +522,8 @@ class MarketplaceScreen(QWidget):
     def _fill_candidate_feed(self, kind: str, rows: list[dict]) -> None:
         model, feed, *_ = self._candidate_views(kind)
         self._candidate_data[kind] = rows
+        if kind == "applications":
+            self._application_count.setText(f"{len(rows)} hồ sơ ứng tuyển")
         feed.blockSignals(True)
         feed.clear()
         for row in rows:
@@ -523,6 +552,13 @@ class MarketplaceScreen(QWidget):
             selected[kind] = self._candidate_data[kind][row] if 0 <= row < len(self._candidate_data[kind]) else None
         app = selected["applications"]
         offer_pending = bool(app and app.get("status") == "offered" and not app.get("offer_response"))
+        self._offer_hint.setText(
+            "Bạn có đề nghị tuyển dụng cần phản hồi." if offer_pending else
+            "Chưa có đề nghị cần phản hồi cho hồ sơ này." if app else
+            "Chọn hồ sơ để xem thao tác phù hợp."
+        )
+        if hasattr(self, "_shared_documents_button"):
+            self._shared_documents_button.setEnabled(app is not None)
         self.accept_offer_button.setEnabled(offer_pending)
         self.decline_offer_button.setEnabled(offer_pending)
         self.withdraw_button.setEnabled(bool(app and app.get("status") in ("submitted", "reviewing", "shortlisted")))
@@ -554,6 +590,16 @@ class MarketplaceScreen(QWidget):
         self.applicants_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.applicants_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         layout.addWidget(self.applicants_table, 3)
+        if hasattr(self.controller, "application_detail"):
+            detail_actions = QHBoxLayout()
+            detail_actions.addStretch()
+            self.applicant_detail_button = button("Xem hồ sơ, CV và bảng điểm", self._show_applicant_detail, True)
+            detail_actions.addWidget(self.applicant_detail_button)
+            layout.addLayout(detail_actions)
+            self.applicant_detail_button.setEnabled(False)
+            self.applicants_table.itemSelectionChanged.connect(
+                lambda: self.applicant_detail_button.setEnabled(selected_id(self.applicants_table) is not None))
+            self.applicants_table.cellDoubleClicked.connect(lambda *_: self._show_applicant_detail())
 
         hint = QLabel("Chọn một ứng viên trong danh sách, sau đó chọn bước xử lý bên dưới.")
         hint.setObjectName("Status")
@@ -610,6 +656,13 @@ class MarketplaceScreen(QWidget):
         interview_controls.addWidget(self.interview_datetime, 1)
         interview_controls.addWidget(self.interview_url, 2)
         interview_layout.addLayout(interview_controls)
+        expert_controls = QHBoxLayout()
+        expert_controls.addWidget(QLabel("Chuyên gia phỏng vấn:"))
+        self.interview_expert = QComboBox()
+        self.interview_expert.addItem("Không chỉ định", 0)
+        expert_controls.addWidget(self.interview_expert, 1)
+        expert_controls.addWidget(button("Tải chuyên gia", self._load_interview_experts))
+        interview_layout.addLayout(expert_controls)
         interview_layout.addWidget(button(
             "Lên lịch phỏng vấn sau khi công bố kết quả thi",
             self._schedule_selected_interview, True
@@ -806,10 +859,12 @@ class MarketplaceScreen(QWidget):
         else:
             self._load_positions()
             self._load_assessment_exams()
+            self._load_interview_experts()
             self._load_talents()
             self._load_sent_invites()
 
     def _load_jobs(self) -> None:
+        previous_id = selected_id(self.jobs_table)
         result = self.controller.browse_jobs(self.search.text(), self.location.text())
         if self._result(result):
             self._jobs = list(result.data)
@@ -835,8 +890,12 @@ class MarketplaceScreen(QWidget):
                 item.setSizeHint(QSize(240, 88))
             self.job_cards.blockSignals(False)
             if self._jobs:
-                self.job_cards.setCurrentRow(0)
+                index = next((i for i, job in enumerate(self._jobs) if job["id"] == previous_id), 0)
+                self.job_cards.setCurrentRow(index)
+                self._card_selected()
             else:
+                self.apply_button.setEnabled(False)
+                self.apply_button.setText("Ứng tuyển ngay")
                 self.job_heading.setText("Chưa có vị trí phù hợp")
                 self.job_subtitle.setText("Thử tìm kiếm với từ khóa hoặc địa điểm khác.")
                 self.details.clear()
@@ -851,6 +910,9 @@ class MarketplaceScreen(QWidget):
     def _job_selected(self) -> None:
         jid = selected_id(self.jobs_table)
         job = next((item for item in self._jobs if item["id"] == jid), None)
+        applied = bool(job and job.get("applied"))
+        self.apply_button.setEnabled(bool(job) and not applied)
+        self.apply_button.setText("Đã ứng tuyển" if applied else "Ứng tuyển ngay")
         if job:
             self.job_heading.setText(str(job.get("title") or "Vị trí tuyển dụng"))
             self.job_subtitle.setText(f"{job.get('company_name') or 'Doanh nghiệp'}  •  {job.get('location') or 'Chưa cập nhật địa điểm'}")
@@ -884,9 +946,25 @@ class MarketplaceScreen(QWidget):
         if jid is None:
             self.status.setText("Hãy chọn vị trí muốn ứng tuyển.")
             return
-        if QMessageBox.question(self, "Xác nhận ứng tuyển", "Gửi đơn ứng tuyển cho vị trí đã chọn?") != QMessageBox.StandardButton.Yes:
+        if any(job["id"] == jid and job.get("applied") for job in self._jobs):
+            self.status.setText("Bạn đã nộp đơn vào vị trí tuyển dụng này rồi.")
             return
-        if self._result(self.controller.apply(jid, self.cover_letter.toPlainText()), "Đã nộp đơn ứng tuyển thành công."):
+        if hasattr(self.controller, "list_profile_documents"):
+            result = self.controller.list_profile_documents()
+            if not self._result(result):
+                return
+            docs = (result.data or {}).get("documents", [])
+            names = "\n".join(f"• {row['filename']}" for row in docs) or "Chưa có CV / bảng điểm. Có thể bổ sung trong Hồ sơ cá nhân."
+            message = ("Gửi đơn ứng tuyển và chia sẻ thông tin hồ sơ nghề nghiệp, chứng chỉ còn hiệu lực với doanh nghiệp?\n\n"
+                       "Tài liệu PDF sẽ đính kèm nếu đã tải lên:\n" + names)
+            if QMessageBox.question(self, "Xác nhận chia sẻ hồ sơ", message) != QMessageBox.StandardButton.Yes:
+                return
+            response = self.controller.apply(jid, self.cover_letter.toPlainText(), share_documents=True)
+        else:
+            if QMessageBox.question(self, "Xác nhận ứng tuyển", "Gửi đơn ứng tuyển cho vị trí đã chọn?") != QMessageBox.StandardButton.Yes:
+                return
+            response = self.controller.apply(jid, self.cover_letter.toPlainText())
+        if self._result(response, "Đã nộp đơn ứng tuyển thành công."):
             self.cover_letter.clear()
             self._load_jobs()
             self._load_applications()
@@ -957,16 +1035,16 @@ class MarketplaceScreen(QWidget):
         )
 
     def _load_positions(self) -> None:
-        # Position listing belongs to the existing Company recruitment controller.
-        from server.controllers.recruitment_controller import RecruitmentController
-        from server.services.recruitment_service import RecruitmentService
-        from server.models.recruitment_repository import RecruitmentRepository
-        result = RecruitmentController(RecruitmentService(RecruitmentRepository())).list_positions()
+        previous_id = self.positions.currentData()
+        result = self.controller.list_positions()
         self.positions.blockSignals(True)
         self.positions.clear()
         if result.success:
-            for row in result.positions:
+            for row in result.data:
                 self.positions.addItem(str(row["title"]), int(row["id"]))
+            index = self.positions.findData(previous_id)
+            if index >= 0:
+                self.positions.setCurrentIndex(index)
         self.positions.blockSignals(False)
         self.invite_position.clear()
         for index in range(self.positions.count()):
@@ -982,8 +1060,142 @@ class MarketplaceScreen(QWidget):
             return
         result = self.controller.applicants(int(job_id))
         if self._result(result):
-            populate(self.applicants_table, list(result.data),
+            rows = list(result.data)
+            populate(self.applicants_table, rows,
                      ["id", "full_name", "headline", "status", "applied_at", "offer_response"])
+            self.status.setText(f"{self.positions.currentText()}: {len(rows)} hồ sơ ứng tuyển.")
+
+    def _manage_shared_documents(self):
+        application_id = selected_id(self.apps_table)
+        if application_id is None:
+            self.status.setText("Chọn đơn ứng tuyển cần quản lý tài liệu.")
+            return
+        response = self.controller.application_detail(application_id)
+        if not self._result(response):
+            return
+        data = response.data or {}
+        rows = data.get("documents", [])
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Tài liệu của đơn ứng tuyển")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText("Tài liệu đã chia sẻ:\n" + ("\n".join(row["filename"] for row in rows) or "Chưa có tài liệu"))
+        dialog.setInformativeText("Cập nhật sẽ thay toàn bộ bản đính kèm bằng CV và bảng điểm hiện có trong Hồ sơ cá nhân. Thu hồi sẽ xóa tài liệu và quyền xem chứng chỉ khỏi đơn (không thể thu hồi bản PDF doanh nghiệp đã tải).")
+        share = dialog.addButton("Cập nhật tài liệu", QMessageBox.ButtonRole.AcceptRole)
+        revoke = dialog.addButton("Thu hồi tài liệu", QMessageBox.ButtonRole.DestructiveRole)
+        dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.exec()
+        selected = dialog.clickedButton()
+        if selected not in (share,revoke):
+            return
+        if selected is share:
+            docs = self.controller.list_profile_documents()
+            if not self._result(docs):
+                return
+            names = "\n".join(row["filename"] for row in (docs.data or {}).get("documents",[])) or "Không có tài liệu."
+            if QMessageBox.question(self,"Xác nhận chia sẻ", "Chia sẻ chứng chỉ còn hiệu lực và thay tài liệu của đơn này bằng:\n"+names) != QMessageBox.StandardButton.Yes:
+                return
+        response = self.controller.share_application_documents(application_id, selected is share)
+        self._result(response, "Đã cập nhật tài liệu. Doanh nghiệp có thể làm mới hồ sơ.")
+
+    def _show_applicant_detail(self):
+        application_id = selected_id(self.applicants_table)
+        if application_id is None:
+            self.status.setText("Chọn một ứng viên để xem hồ sơ.")
+            return
+        result = self.controller.application_detail(application_id)
+        if not self._result(result):
+            return
+        data = result.data or {}
+        app = data.get("application", {})
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Chi tiết hồ sơ ứng tuyển")
+        dialog.resize(780, 600)
+        dialog.setStyleSheet(STYLE)
+        outer = QVBoxLayout(dialog)
+        outer.setContentsMargins(24,20,24,20)
+        outer.setSpacing(12)
+        title = QLabel(str(app.get("full_name") or "Ứng viên"))
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setStyleSheet("font-size:23px; font-weight:700; color:#102A43;")
+        outer.addWidget(title)
+        subtitle = QLabel(f"{app.get('job_title') or 'Vị trí tuyển dụng'}  |  {status_label(app.get('status'))}")
+        subtitle.setTextFormat(Qt.TextFormat.PlainText)
+        subtitle.setWordWrap(True)
+        outer.addWidget(subtitle)
+        tabs = QTabWidget()
+        outer.addWidget(tabs,1)
+
+        def text_tab(name, text):
+            editor = QTextEdit()
+            editor.setReadOnly(True)
+            editor.setPlainText(text)
+            tabs.addTab(editor,name)
+
+        experience = app.get("years_experience")
+        text_tab("Hồ sơ", "\n\n".join((
+            "Chuyên môn: " + str(app.get("headline") or "Chưa cập nhật"),
+            "Email: " + str(app.get("email") or "Chưa cập nhật"),
+            "Kinh nghiệm: " + (str(experience)+" năm" if experience is not None else "Chưa cập nhật"),
+            "Portfolio: " + str(app.get("portfolio_url") or "Chưa cập nhật"),
+            "Giới thiệu\n" + str(app.get("bio") or "Chưa cập nhật"),
+            "Thư ứng tuyển\n" + str(app.get("cover_letter") or "Không có thư ứng tuyển"),
+        )))
+        docs_panel = QWidget()
+        docs_layout = QVBoxLayout(docs_panel)
+        docs = {row["kind"]:row for row in data.get("documents",[])}
+        for kind,label in (("cv","CV / Hồ sơ năng lực"),("transcript","Bảng điểm học tập")):
+            item = docs.get(kind)
+            row = QHBoxLayout()
+            text = QLabel(label + "\n" + (f"{item['filename']} · {item['size']/1024:.0f} KB" if item else "Ứng viên chưa chia sẻ"))
+            text.setTextFormat(Qt.TextFormat.PlainText)
+            text.setWordWrap(True)
+            row.addWidget(text,1)
+            download = button("Tải / mở PDF", lambda checked=False,k=kind: self._download_applicant_document(dialog,application_id,k))
+            download.setEnabled(item is not None)
+            row.addWidget(download)
+            docs_layout.addLayout(row)
+        note = QLabel("Tài liệu do ứng viên cung cấp, chưa được hệ thống xác thực nội dung.")
+        note.setWordWrap(True)
+        docs_layout.addWidget(note)
+        docs_layout.addStretch()
+        tabs.addTab(docs_panel,"CV và bảng điểm")
+        results = []
+        for item in data.get("results",[]):
+            score, maximum = item.get("score"),item.get("max_score")
+            passed = score is not None and maximum and score*100 >= maximum*item["pass_percentage"]
+            types = {"multiple_choice":"Trắc nghiệm","essay":"Tự luận","coding":"Coding"}
+            lines = [f"{types.get(r['kind'],r['kind'])}: {r['score']}/{r['max_score']}" for r in item.get("breakdown",[])]
+            feedback = item.get("feedback",[])
+            results.append(f"{item['title']}\nĐiểm: {score}/{maximum} · {'Đạt' if passed else 'Không đạt'} · Ngưỡng: {item['pass_percentage']}%\nCông bố: {item['released_at']}" + ("\n"+"\n".join(lines) if lines else "") + ("\nNhận xét chuyên gia:\n"+"\n".join(feedback) if feedback else ""))
+        text_tab("Kết quả thi", "\n\n".join(results) or "Chưa có kết quả thi đã công bố cho vị trí này.")
+        certs = [f"{row['skill_name']} · Mã: {row['cert_code']}\nĐiểm: {row['score']} · Cấp: {row['issued_at']}" for row in data.get("certificates",[])]
+        text_tab("Chứng chỉ", "\n\n".join(certs) or "Chưa có chứng chỉ SkillProof còn hiệu lực.")
+        interview = data.get("interview")
+        interview_text = "Chưa có lịch phỏng vấn."
+        if interview:
+            interview_text = f"{interview['title']}\nThời gian: {interview['scheduled_at']}\nTrạng thái: {status_label(interview['status'])}"
+            for ev in data.get("interview_evaluations",[]):
+                interview_text += f"\n\n{ev['expert_name']}\nKỹ thuật: {ev['technical_score']}/5 · Giao tiếp: {ev['communication_score']}/5 · Tổng quan: {ev['overall_rating']}/5\n{ev.get('feedback') or ''}"
+        text_tab("Phỏng vấn",interview_text)
+        if hasattr(self.controller,"save_screening_note"):
+            panel = QWidget()
+            form = QVBoxLayout(panel)
+            note = QTextEdit()
+            note.setPlainText(data.get("screening_note") or "")
+            note.setPlaceholderText("Nhận xét hồ sơ sau khi xem CV và bảng điểm (tối đa 2.000 ký tự). Chỉ doanh nghiệp xem được.")
+            form.addWidget(note,1)
+            def save_note():
+                response = self.controller.save_screening_note(application_id,note.toPlainText())
+                QMessageBox.information(dialog,"Ghi chú sơ tuyển",response.message)
+            form.addWidget(button("Lưu ghi chú",save_note,True),alignment=Qt.AlignmentFlag.AlignRight)
+            tabs.addTab(panel,"Ghi chú sơ tuyển")
+        close = button("Đóng", dialog.accept)
+        outer.addWidget(close,alignment=Qt.AlignmentFlag.AlignRight)
+        dialog.exec()
+
+    def _download_applicant_document(self, parent, application_id, kind):
+        from client.components.pdf_documents import save_pdf
+        save_pdf(parent, self.controller.application_document(application_id, kind))
 
     def _update_selected(self) -> None:
         application_id = selected_id(self.applicants_table)
@@ -1027,13 +1239,29 @@ class MarketplaceScreen(QWidget):
         if self._result(result, "Đã gửi lời mời làm bài thi."):
             self._load_applicants()
 
+    def _load_interview_experts(self) -> None:
+        loader = getattr(self.controller, "list_interview_experts", None)
+        if not callable(loader):
+            return
+        result = loader()
+        if not self._result(result):
+            return
+        previous = self.interview_expert.currentData()
+        self.interview_expert.clear()
+        self.interview_expert.addItem("Không chỉ định", 0)
+        for expert in result.data:
+            self.interview_expert.addItem(expert["full_name"], expert["id"])
+        index = self.interview_expert.findData(previous)
+        if index >= 0:
+            self.interview_expert.setCurrentIndex(index)
+
     def _schedule_selected_interview(self) -> None:
         application_id = selected_id(self.applicants_table)
         if application_id is None:
             self.status.setText("Chọn một hồ sơ đã hoàn thành đánh giá.")
             return
         status_item = self.applicants_table.item(self.applicants_table.currentRow(), 3)
-        if status_item is None or (status_item.data(Qt.ItemDataRole.UserRole + 1) or status_item.text()) != "assessment":
+        if status_item is None or (status_item.data(Qt.ItemDataRole.UserRole + 1) or status_item.text()) not in ("assessment", "shortlisted"):
             self.status.setText("Chỉ lên lịch từ hồ sơ ở bước đánh giá năng lực.")
             return
         title = self.interview_title.text().strip()
@@ -1046,9 +1274,12 @@ class MarketplaceScreen(QWidget):
         ) != QMessageBox.StandardButton.Yes:
             return
         scheduled_at = self.interview_datetime.dateTime().toString(Qt.DateFormat.ISODate)
+        expert_id = self.interview_expert.currentData()
+        kwargs = {"meeting_url": self.interview_url.text().strip() or None}
+        if expert_id:
+            kwargs["expert_ids"] = (int(expert_id),)
         result = self.controller.schedule_application_interview(
-            application_id, title, scheduled_at,
-            meeting_url=self.interview_url.text().strip() or None,
+            application_id, title, scheduled_at, **kwargs,
         )
         if self._result(result, "Đã lên lịch phỏng vấn. Ứng viên có thể xem trong mục Phỏng vấn."):
             self._load_applicants()
@@ -1213,3 +1444,5 @@ class MarketplaceScreen(QWidget):
             return
         if self._result(self.invitation_controller.cancel(invite_id), "Đã hủy lời mời."):
             self._load_sent_invites()
+
+

@@ -555,6 +555,27 @@ def test_interview_screen_loads_external_link_and_saves_notes(qt_app, monkeypatc
     candidate_view.close()
 
 
+def test_internal_video_enabled_for_selected_active_interview(qt_app):
+    controller = InterviewControllerMock()
+    controller.list_interviews = lambda: WorkflowListResult(
+        True, (
+            InterviewEntry(7, "New interview", "Candidate QA", "2026-12-14 22:49", "scheduled", ""),
+            InterviewEntry(8, "Old interview", "Candidate QA", "2026-12-05 16:00", "completed", ""),
+        ),
+    )
+    screen = InterviewScreen("candidate", controller, tcp_client=object(), session_token="test-token")
+    assert not screen._btn_video_call.isEnabled()
+    screen._table.selectRow(0)
+    assert screen._btn_video_call.isEnabled()
+    assert not screen._join_button.isEnabled()
+    screen._table.selectRow(1)
+    assert not screen._btn_video_call.isEnabled()
+    screen._table.selectRow(0)
+    screen.refresh()
+    assert not screen._btn_video_call.isEnabled()
+    screen.close()
+
+
 def test_interview_screen_role_permissions_hide_evaluation_inputs(qt_app):
     controller = InterviewControllerMock()
 
@@ -645,7 +666,7 @@ def test_certificate_screen_respects_controller_permissions(qt_app, monkeypatch)
 
 
 def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_states(
-    qt_app, auth, candidate_user, monkeypatch, fresh_db
+    qt_app, tcp_login, candidate_user, monkeypatch, fresh_db
 ):
     import app.database.schema as schema
     from app.ui.main_window import MainWindow
@@ -653,33 +674,32 @@ def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_stat
 
     monkeypatch.setattr(schema, "is_first_run", lambda: False)
     monkeypatch.setattr(DashboardScreen, "_animate_in", lambda self: None)
-    login_result = auth.login(*candidate_user)
-    assert login_result.success
+    user = tcp_login(*candidate_user)
     window = MainWindow()
-    window._show_dashboard(login_result.user)
+    window._show_dashboard(user)
     dashboard = window._dashboard
 
+    assert not any(
+        button.text().strip().endswith("Bài tự luận & Coding")
+        for button in dashboard.findChildren(QPushButton)
+    )
     assessment_button = next(
         button
         for button in dashboard.findChildren(QPushButton)
-        if button.text().strip().endswith("Bài tự luận & Coding")
+        if button.text().strip().endswith("Lời mời làm bài")
     )
     assessment_button.click()
-    assert window._stack.currentWidget() is window._candidate_special_assessments
-    assert window._candidate_specialized_assessment_controller is not None
-    assert window._candidate_special_assessments._assignments_table.rowCount() == 0
-    window._candidate_special_assessments._back_button.click()
+    assert window._stack.currentWidget() is window._candidate_assessments
+    window._candidate_assessments._back_button.click()
     assert window._stack.currentWidget() is dashboard
 
-    monitor_button = next(
-        button
+    assert not any(
+        button.text().strip().endswith("Giám sát phiên thi")
         for button in dashboard.findChildren(QPushButton)
-        if button.text().strip().endswith("Giám sát phiên thi")
     )
-    monitor_button.click()
-    assert window._stack.currentWidget() is window._exam_monitor
-    assert not window._exam_monitor._start_button.isEnabled()
-    window._exam_monitor._back_button.click()
+    window._show_extended_workflow("exam_monitor")
+    assert window._stack.currentWidget() is dashboard
+    assert window._exam_monitor is None
 
     interview_button = next(
         button
@@ -689,6 +709,9 @@ def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_stat
     interview_button.click()
     assert window._stack.currentWidget() is window._interview_screen
     assert window._interview_screen._table.rowCount() == 0
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    assert window._interview_screen._tcp_client is DesktopTcpSession.instance()
+    assert window._interview_screen._session_token == DesktopTcpSession.instance().get_token()
     window._interview_screen._back_button.click()
 
     certificate_button = next(
@@ -703,7 +726,7 @@ def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_stat
 
     window._show_grading()
     assert window._grading_screen is None
-    auth.logout()
+    window.close()
     window._discard_extended_screens()
     if hasattr(dashboard, "_anim"):
         dashboard._anim.stop()
@@ -715,25 +738,103 @@ def test_candidate_dashboard_navigates_to_extended_screens_with_unavailable_stat
 
 
 def test_admin_dashboard_navigates_to_locked_certificate_management(
-    qt_app, auth, admin_user, monkeypatch
+    qt_app, tcp_login, admin_user, monkeypatch
 ):
     import app.database.schema as schema
     from app.ui.main_window import MainWindow
 
     monkeypatch.setattr(schema, "is_first_run", lambda: False)
-    login_result = auth.login(*admin_user)
-    assert login_result.success
+    user = tcp_login(*admin_user)
     window = MainWindow()
-    window._show_dashboard(login_result.user)
+    window._show_dashboard(user)
     window._dashboard._certificates_nav_button.click()
     assert window._stack.currentWidget() is window._certificate_screen
     assert window._certificate_controller is not None
     assert window._certificate_screen._issue_button.isEnabled()
     window._certificate_screen._back_button.click()
     assert window._stack.currentWidget() is window._dashboard
-    auth.logout()
+    window.close()
     window._discard_extended_screens()
     window.hide()
     window.deleteLater()
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qt_app.processEvents()
+
+
+def test_candidate_exam_monitor_records_one_alert_without_submitting(qt_app, monkeypatch):
+    from PySide6.QtCore import Qt
+    from client.views.candidate_assessment_screen import CandidateAssessmentScreen
+    from client.views.recruitment_contracts import (
+        CandidateInvitation, ExamDetails, ExamQuestion, ExamOption, ListResult, ExamLoadResult,
+    )
+
+    class Exams:
+        def list_invitations(self):
+            return ListResult(True, (invitation,))
+
+        def get_exam(self, invite_id):
+            assert invite_id == invitation.id
+            return ExamLoadResult(True, exam)
+
+    class Monitor(ExamMonitorControllerMock):
+        def __init__(self):
+            self.calls = []
+
+        def start_monitoring(self, sid):
+            self.calls.append(("start", sid))
+            return WorkflowActionResult(True)
+
+        def record_focus_lost(self, sid):
+            self.calls.append(("focus", sid))
+            return WorkflowActionResult(True)
+
+        def stop_monitoring(self, sid):
+            self.calls.append(("stop", sid))
+            return WorkflowActionResult(True)
+
+    monitor = Monitor()
+    invitation = CandidateInvitation(12, "Company", "Developer", "Python", 30, "in_progress")
+    exam = ExamDetails(12, "Python", 30, (
+        ExamQuestion(1, "Question", (ExamOption(1, "A"), ExamOption(2, "B"))),
+    ), session_id=42)
+    screen = CandidateAssessmentScreen(Exams(), monitor_controller=monitor)
+    try:
+        screen._invitations_table.selectRow(0)
+        monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+        screen._open_selected_exam()
+        assert monitor.calls == []
+        assert screen._exam is None
+        monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+        screen._open_selected_exam()
+        assert screen._submit_exam_button.isEnabled()
+        assert not hasattr(screen, "_monitor_button")
+        screen._monitor_app_state(Qt.ApplicationState.ApplicationInactive)
+        screen._monitor_app_state(Qt.ApplicationState.ApplicationHidden)
+        screen._monitor_app_state(Qt.ApplicationState.ApplicationActive)
+        screen._monitor_app_state(Qt.ApplicationState.ApplicationInactive)
+        screen._stop_monitor()
+        assert monitor.calls == [("start", 42), ("focus", 42), ("focus", 42), ("stop", 42)]
+        assert not screen._submit_exam_button.isEnabled()
+        assert not screen._submitted
+    finally:
+        screen.close()
+
+
+
+def test_interview_score_controls_are_readable_and_separate(qt_app):
+    screen = InterviewScreen("expert", InterviewControllerMock())
+    screen.resize(1280, 720)
+    screen.show()
+    screen._table.selectRow(0)
+    qt_app.processEvents()
+    assert len(screen._scores) == 4
+    for score in screen._scores:
+        assert score.width() >= 85
+        assert score.height() >= 40
+        assert score.suffix() == " / 5"
+    for i, score in enumerate(screen._scores):
+        for other in screen._scores[i+1:]:
+            assert not score.geometry().intersects(other.geometry())
+    screen.close()
+    screen.deleteLater()
     qt_app.processEvents()

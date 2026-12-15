@@ -68,24 +68,20 @@ def test_client_auth_screens_initialize_and_keep_legacy_imports(monkeypatch, fre
 
 
 def test_candidate_dashboard_profile_create_edit_and_validation(
-    monkeypatch, fresh_db, candidate_user
+    monkeypatch, fresh_db, candidate_user, tcp_login
 ):
     app = QApplication.instance() or QApplication([])
     assert LegacyCandidateProfileScreen is CandidateProfileScreen
     assert LegacyDashboardScreen is DashboardScreen
 
     from app.database import schema
-    from app.services.auth_service import AuthService, SessionManager
     from app.ui.main_window import MainWindow
 
-    SessionManager._instance = None
-    auth = AuthService()
-    login_result = auth.login(*candidate_user)
-    assert login_result.success
+    user = tcp_login(*candidate_user)
 
     monkeypatch.setattr(schema, "is_first_run", lambda: False)
     window = MainWindow()
-    window._show_dashboard(login_result.user)
+    window._show_dashboard(user)
     dashboard = window._dashboard
     assert isinstance(dashboard, DashboardScreen)
 
@@ -110,8 +106,8 @@ def test_candidate_dashboard_profile_create_edit_and_validation(
     screen._portfolio_input.setText("https://example.com/portfolio")
     screen._btn_save.click()
     assert screen._profile is not None
-    assert screen._full_name_lbl.text() == login_result.user.full_name
-    assert screen._email_lbl.text() == login_result.user.email
+    assert screen._full_name_lbl.text() == user.full_name
+    assert screen._email_lbl.text() == user.email
     assert screen._headline_input.text() == "Python Developer"
     assert screen._portfolio_input.text() == "https://example.com/portfolio"
     assert not screen._headline_input.isEnabled()
@@ -132,7 +128,6 @@ def test_candidate_dashboard_profile_create_edit_and_validation(
     back_button.click()
     assert window._stack.currentWidget() is dashboard
 
-    auth.logout()
-    SessionManager._instance = None
+    window.close()
     window.deleteLater()
     app.processEvents()

@@ -1,11 +1,12 @@
 import os
+import threading
+import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton
 
-from app.database.connection import db
 from app.models.user_model import ROLE_LABELS, UserModel
 from app.services.auth_service import AuthService, SessionManager
 from app.utils.helpers import hash_password
@@ -39,107 +40,125 @@ def _insert_and_login(fresh_db, role, email):
     return result.user
 
 
-def test_first_run_setup_creates_admin_and_routes_to_welcome(fresh_db, qt_app):
-    from app.database.schema import is_first_run
+def test_first_run_setup_is_not_client_database_routing(fresh_db, qt_app):
     from app.ui.main_window import MainWindow
 
-    assert is_first_run()
     window = MainWindow()
-    assert window._stack.currentWidget() is window._first_run
-
-    screen = window._first_run
-    screen._name_input.setText("First Run Admin")
-    screen._email_input.setText("first-run@example.com")
-    screen._pw1_input.setText("StrongPassword1")
-    screen._pw2_input.setText("StrongPassword1")
-    screen._on_submit()
-
-    row = db.fetchone(
-        "SELECT role FROM users WHERE email=?", ("first-run@example.com",)
-    )
-    assert row["role"] == "admin"
-    assert not is_first_run()
-
-    screen._complete()
     assert window._stack.currentWidget() is window._welcome
+    assert window._first_run is None
     window.deleteLater()
+
+
+@pytest.fixture
+def live_gui_session(fresh_db):
+    """Start a real TCP server for the production UI using the isolated test DB."""
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    from server.network.tcp_server import SkillProofTCPServer
+
+    session = DesktopTcpSession.instance()
+    previous_host, previous_port = session.host, session.port
+    session.disconnect()
+    server = SkillProofTCPServer(host="127.0.0.1", port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for _ in range(150):
+            sock = getattr(server, "_server_sock", None)
+            if sock is not None:
+                try:
+                    port = sock.getsockname()[1]
+                    if port:
+                        break
+                except OSError:
+                    pass
+            time.sleep(0.02)
+        else:
+            pytest.fail("TCP server did not start")
+        session.configure("127.0.0.1", port)
+        yield session
+    finally:
+        session.disconnect()
+        session.configure(previous_host, previous_port)
+        server.stop()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "TCP server did not stop"
+
+
+def _wait_for(qt_app, condition):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        qt_app.processEvents()
+        if condition():
+            return
+        time.sleep(0.01)
+    assert condition(), "UI transition did not finish"
+
+
+def _login_through_form(window, qt_app, session, email, password, role):
+    form = window._login._form_panel
+    form._host_input.setText(session.host)
+    form._port_input.setText(str(session.port))
+    form._email_input.setText(email)
+    form._password_input.setText(password)
+    form._login_btn.click()
+    _wait_for(
+        qt_app,
+        lambda: session.is_connected
+        and window._dashboard is not None
+        and window._dashboard._user.role == role
+        and window._stack.currentWidget() is not window._login,
+    )
 
 
 def test_registration_login_logout_and_screen_navigation(
-    fresh_db, qt_app, monkeypatch
+    fresh_db, qt_app, live_gui_session
 ):
-    import app.database.schema as schema
-    import client.views.login_screen as login_module
-    import client.views.register_screen as register_module
     from app.ui.main_window import MainWindow
 
-    class ImmediateTransitionTimer:
-        @staticmethod
-        def singleShot(interval, callback):
-            if interval >= 400:
-                callback()
-
-    monkeypatch.setattr(schema, "is_first_run", lambda: False)
-    monkeypatch.setattr(login_module, "QTimer", ImmediateTransitionTimer)
-    monkeypatch.setattr(register_module, "QTimer", ImmediateTransitionTimer)
-
+    session = live_gui_session
     window = MainWindow()
-    window._welcome._action_panel.btn_start.click()
-    assert window._stack.currentWidget() is window._login
+    try:
+        window._welcome._action_panel.btn_start.click()
+        assert window._stack.currentWidget() is window._login
 
-    window._login._form_panel._register_link.click()
-    assert window._stack.currentWidget() is window._register
+        window._login._form_panel._register_link.click()
+        assert window._stack.currentWidget() is window._register
 
-    form = window._register._form_panel
-    form._name_input.setText("Candidate UI")
-    form._email_input.setText("candidate-ui@example.com")
-    form._pw1_input.setText("StrongPassword1")
-    form._pw2_input.setText("StrongPassword1")
-    form._submit_btn.click()
+        form = window._register._form_panel
+        form._host_input.setText(session.host)
+        form._port_input.setText(str(session.port))
+        form._name_input.setText("Candidate UI")
+        form._email_input.setText("candidate-ui@example.com")
+        form._pw1_input.setText("StrongPassword1")
+        form._pw2_input.setText("StrongPassword1")
+        form._submit_btn.click()
 
-    assert window._stack.currentWidget() is window._login
-    assert db.fetchone(
-        "SELECT id FROM users WHERE email=?", ("candidate-ui@example.com",)
-    )
+        _wait_for(qt_app, lambda: window._stack.currentWidget() is window._login)
+        assert fresh_db.fetchone(
+            "SELECT id FROM users WHERE email=?", ("candidate-ui@example.com",)
+        )
 
-    login_form = window._login._form_panel
-    login_form._email_input.setText("candidate-ui@example.com")
-    login_form._password_input.setText("StrongPassword1")
-    login_form._login_btn.click()
+        for _ in range(2):
+            _login_through_form(
+                window, qt_app, session, "candidate-ui@example.com", "StrongPassword1", "candidate"
+            )
+            assert window._stack.currentWidget() is window._marketplace
+            assert window._marketplace.role == "candidate"
+            assert window._dashboard._user.role == "candidate"
+            assert session.is_connected
 
-    # Candidate now lands on Job Discovery immediately after login.
-    assert window._stack.currentWidget() is window._marketplace
-    assert window._marketplace.role == "candidate"
-    assert window._dashboard._user.role == "candidate"
-    assert SessionManager.instance().is_logged_in
-
-    logout_button = next(
-        button
-        for button in window._dashboard.findChildren(QPushButton)
-        if "Đăng xuất" in button.text()
-    )
-    logout_button.click()
-
-    assert window._stack.currentWidget() is window._login
-    assert not SessionManager.instance().is_logged_in
-
-    login_form = window._login._form_panel
-    login_form._email_input.setText("candidate-ui@example.com")
-    login_form._password_input.setText("StrongPassword1")
-    login_form._login_btn.click()
-    # Candidate now lands on Job Discovery immediately after login.
-    assert window._stack.currentWidget() is window._marketplace
-    assert window._marketplace.role == "candidate"
-    assert SessionManager.instance().is_logged_in
-
-    logout_button = next(
-        button
-        for button in window._dashboard.findChildren(QPushButton)
-        if "Đăng xuất" in button.text()
-    )
-    logout_button.click()
-    assert not SessionManager.instance().is_logged_in
-    window.deleteLater()
+            logout_button = next(
+                button
+                for button in window._dashboard.findChildren(QPushButton)
+                if "Đăng xuất" in button.text()
+            )
+            logout_button.click()
+            assert window._stack.currentWidget() is window._login
+            assert not session.is_connected
+    finally:
+        window.close()
+        window.deleteLater()
+        qt_app.processEvents()
 
 
 @pytest.mark.parametrize(
@@ -219,15 +238,19 @@ def test_expert_profile_screen_creates_profile(fresh_db, qt_app):
     ],
 )
 def test_company_and_expert_dashboard_profile_navigation(
-    fresh_db, qt_app, monkeypatch, role, email, menu_label, profile_attribute
+    fresh_db, qt_app, live_gui_session, role, email, menu_label, profile_attribute
 ):
-    import app.database.schema as schema
     from app.ui.main_window import MainWindow
 
-    monkeypatch.setattr(schema, "is_first_run", lambda: False)
-    user = _insert_and_login(fresh_db, role, email)
+    password = "StrongPassword1"
+    fresh_db.execute(
+        "INSERT INTO users(username,email,password,full_name,role,is_active) "
+        "VALUES(?,?,?,?,?,1)",
+        (role + "_qa", email, hash_password(password), role.title() + " QA", role),
+    )
     window = MainWindow()
-    window._show_dashboard(user)
+    window._welcome._action_panel.btn_start.click()
+    _login_through_form(window, qt_app, live_gui_session, email, password, role)
 
     profile_button = next(
         button
@@ -248,5 +271,6 @@ def test_company_and_expert_dashboard_profile_navigation(
     back_button.click()
     assert window._stack.currentWidget() is window._dashboard
 
-    AuthService().logout()
+    window.close()
     window.deleteLater()
+    qt_app.processEvents()

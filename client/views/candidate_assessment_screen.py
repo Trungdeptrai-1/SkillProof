@@ -5,10 +5,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
+import time
+import math
 from PySide6.QtWidgets import (
+    QApplication,
     QAbstractItemView,
     QButtonGroup,
+    QComboBox,
+    QPlainTextEdit,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -51,22 +56,33 @@ class CandidateAssessmentScreen(QWidget):
         self,
         controller: CandidateAssessmentController | None = None,
         parent: QWidget | None = None,
+        *, monitor_controller=None,
     ) -> None:
         super().__init__(parent)
         self.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         self._controller = controller
+        self._monitor_controller = monitor_controller
+        self._monitor_session_id = None
+        self._monitor_alerts = 0
         self._on_back_cb: Callable[[], None] | None = None
         self._invitations: tuple[CandidateInvitation, ...] = ()
         self._active_invitation: CandidateInvitation | None = None
         self._exam: ExamDetails | None = None
         self._question_index = 0
-        self._saved_answers: dict[int, int] = {}
-        self._draft_answers: dict[int, int] = {}
+        self._saved_answers: dict[int, int | tuple[str, str | None]] = {}
+        self._draft_answers: dict[int, int | tuple[str, str | None]] = {}
         self._submitted_invitation_ids: set[int] = set()
         self._submission_in_progress = False
         self._submitted = False
+        self._result_invitation_id: int | None = None
         self._rendering_question = False
         self._option_buttons: dict[int, QRadioButton] = {}
+        self._deadline = None
+        self._last_autosave = 0.0
+        self._timeout_recorded = False
+        self._exam_timer = QTimer(self)
+        self._exam_timer.setInterval(1000)
+        self._exam_timer.timeout.connect(self._tick_exam)
         self._setup_ui()
         if self._controller is None:
             self._set_unavailable()
@@ -127,6 +143,7 @@ class CandidateAssessmentScreen(QWidget):
         self._tabs.addTab(self._invitations_tab, "Lời mời")
         self._tabs.addTab(self._exam_tab, "Làm bài")
         self._tabs.addTab(self._result_tab, "Kết quả")
+        self._tabs.tabBarClicked.connect(self._refresh_result_tab_clicked)
         layout.addWidget(self._tabs, stretch=1)
 
     def _build_invitations_tab(self) -> QWidget:
@@ -182,6 +199,12 @@ class CandidateAssessmentScreen(QWidget):
         self._exam_meta = QLabel("")
         self._exam_meta.setStyleSheet(f"color:{COLOR_TEXT_MUTED};")
         layout.addWidget(self._exam_meta)
+        self._time_label = QLabel("")
+        layout.addWidget(self._time_label)
+        self._monitor_notice = QLabel("")
+        self._monitor_notice.setWordWrap(True)
+        self._monitor_notice.setVisible(self._monitor_controller is not None)
+        layout.addWidget(self._monitor_notice)
 
         # Thanh tiến độ
         self._progress_label = QLabel("Chưa có câu trả lời được lưu.")
@@ -268,6 +291,15 @@ class CandidateAssessmentScreen(QWidget):
         layout = QVBoxLayout(tab)
         layout.setSpacing(14)
 
+        controls = QHBoxLayout()
+        controls.addStretch()
+        self._result_refresh = QPushButton("Tải lại kết quả")
+        self._result_refresh.setStyleSheet(secondary_button_style(font_size=12))
+        self._result_refresh.clicked.connect(self._refresh_result)
+        self._result_refresh.setEnabled(self._controller is not None)
+        controls.addWidget(self._result_refresh)
+        layout.addLayout(controls)
+
         # Card kết quả
         result_card = QFrame()
         result_card.setObjectName("ResultCard")
@@ -337,6 +369,7 @@ class CandidateAssessmentScreen(QWidget):
             widget.setEnabled(False)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self._stop_monitor()
         if hasattr(self, "_options_group"):
             self._options_group.setExclusive(False)
             for button in list(self._option_buttons.values()):
@@ -426,6 +459,19 @@ class CandidateAssessmentScreen(QWidget):
         if invitation.status not in ("scheduled", "in_progress"):
             self._status.set_status("Lời mời này không thể mở bài thi.", "error")
             return
+        if self._monitor_controller is not None:
+            consent = QMessageBox.question(
+                self, "Xác nhận giám sát bài thi",
+                "Hệ thống sẽ tự động ghi nhận thời điểm rời cửa sổ SkillProof "
+                "và gián đoạn phiên thi để doanh nghiệp xem xét. Không ghi màn hình, "
+                "camera hoặc âm thanh. Bạn có thể không tham gia hoặc rời bài thi. "
+                "Bạn đồng ý bắt đầu/tiếp tục?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if consent != QMessageBox.StandardButton.Yes:
+                return
+        self._stop_monitor()
         self._active_invitation = None
         self._exam = None
         self._set_exam_controls_enabled(False)
@@ -436,6 +482,7 @@ class CandidateAssessmentScreen(QWidget):
         self._status.set_status("Đang tải bài thi...", "loading")
         response = self._controller.get_exam(invitation.id)
         if not response.success or response.exam is None:
+            self.refresh_invitations()
             self._status.set_status(
                 response.message or "Không thể tải nội dung bài thi.", "error"
             )
@@ -457,7 +504,9 @@ class CandidateAssessmentScreen(QWidget):
         question_ids = [question.id for question in exam.questions]
         if len(question_ids) != len(set(question_ids)) or any(
             not question.prompt.strip()
-            or len(question.options) < 2
+            or question.kind not in ("multiple_choice", "essay", "coding")
+            or (question.kind == "multiple_choice" and len(question.options) < 2)
+            or (question.kind == "coding" and not question.supported_languages)
             or any(not option.text.strip() for option in question.options)
             or len({option.id for option in question.options})
             != len(question.options)
@@ -467,17 +516,25 @@ class CandidateAssessmentScreen(QWidget):
                 "Bài thi có câu hỏi hoặc phương án trả lời không hợp lệ.", "error"
             )
             return
+        if self._monitor_controller is not None and not self._start_monitor(exam.session_id):
+            return
         self._load_exam(invitation, exam)
 
     def _load_exam(
         self, invitation: CandidateInvitation, exam: ExamDetails
     ) -> None:
+        self._monitor_alerts = 0
+        self._monitor_notice.setText("Giám sát tự động đang hoạt động." if self._monitor_session_id is not None else "")
         self._active_invitation = invitation
         self._exam = exam
         self._question_index = 0
         invalid_saved_answer = False
         self._saved_answers = {}
         for question in exam.questions:
+            if question.kind != "multiple_choice":
+                if question.saved_answer is not None:
+                    self._saved_answers[question.id] = (question.saved_answer, question.saved_language)
+                continue
             option_ids = {option.id for option in question.options}
             if question.selected_option_id is None:
                 continue
@@ -511,6 +568,45 @@ class CandidateAssessmentScreen(QWidget):
             "error" if invalid_saved_answer else "success",
         )
         self._tabs.setCurrentWidget(self._exam_tab)
+        if exam.remaining_seconds is not None and not self._submitted:
+            self._deadline = time.monotonic() + max(0, exam.remaining_seconds)
+            self._last_autosave = time.monotonic()
+            self._timeout_recorded = False
+            self._exam_timer.start()
+            self._tick_exam()
+
+    def _tick_exam(self):
+        if self._deadline is None or self._submitted or self._submission_in_progress:
+            return
+        remaining = max(0, math.ceil(self._deadline - time.monotonic()))
+        self._time_label.setText(f"Thời gian còn lại: {remaining//60:02d}:{remaining%60:02d}")
+        self._time_label.setStyleSheet("font-weight:700;color:" + ("#B42318" if remaining <= 60 else "#1E4D7B"))
+        if remaining == 0:
+            if not self._timeout_recorded and self._monitor_session_id is not None:
+                self._monitor_controller.record_timeout(self._monitor_session_id)
+                self._timeout_recorded = True
+            self._submit_exam(timed_out=True)
+        elif time.monotonic() - self._last_autosave >= 5:
+            self._last_autosave = time.monotonic()
+            self._autosave_drafts()
+
+    def _autosave_drafts(self):
+        if self._active_invitation is None or self._exam is None:
+            return
+        for question_id, draft in list(self._draft_answers.items()):
+            if self._saved_answers.get(question_id) == draft:
+                continue
+            if isinstance(draft, tuple):
+                if not draft[0].strip():
+                    continue
+                result = self._controller.save_written_answer(self._active_invitation.id, question_id, *draft)
+            else:
+                result = self._controller.save_answer(self._active_invitation.id, question_id, draft)
+            if result.success:
+                self._saved_answers[question_id] = draft
+            else:
+                self._status.set_status(result.message or "Chưa lưu được đáp án tự động.", "error")
+        self._update_progress()
 
     def _show_question(self, index: int) -> None:
         if self._exam is None or not self._exam.questions:
@@ -522,7 +618,8 @@ class CandidateAssessmentScreen(QWidget):
         self._question_counter.setText(
             f"Câu {index + 1} / {len(self._exam.questions)}"
         )
-        self._question_prompt.setText(question.prompt)
+        kind_label = {"multiple_choice": "Trắc nghiệm", "essay": "Tự luận", "coding": "Coding"}.get(question.kind, question.kind)
+        self._question_prompt.setText(f"{kind_label} · {question.points:g} điểm\n{question.prompt}" if question.kind != "multiple_choice" else question.prompt)
         self._previous_question.setEnabled(index > 0 and not self._submitted)
         self._next_question.setEnabled(
             index < len(self._exam.questions) - 1 and not self._submitted
@@ -534,6 +631,37 @@ class CandidateAssessmentScreen(QWidget):
         self._clear_options()
         self._rendering_question = True
         selected_id = self._draft_answers.get(question.id)
+        if question.kind != "multiple_choice":
+            draft = selected_id if isinstance(selected_id, tuple) else ("", None)
+            language = QComboBox()
+            if question.kind == "coding":
+                for name in question.supported_languages:
+                    language.addItem(name, name)
+                if draft[1] in question.supported_languages:
+                    language.setCurrentIndex(language.findData(draft[1]))
+                self._options_layout.addWidget(language)
+                for sample_in, sample_out in question.public_cases:
+                    label = QLabel(f"Ví dụ: Input: {sample_in} → Output: {sample_out}")
+                    label.setWordWrap(True)
+                    self._options_layout.addWidget(label)
+            if question.kind != "coding":
+                self._options_layout.addWidget(language)
+                language.hide()
+            editor = QPlainTextEdit()
+            editor.setMinimumHeight(180)
+            editor.setPlaceholderText("Nhập mã nguồn" if question.kind == "coding" else "Nhập câu trả lời tự luận")
+            editor.setPlainText(draft[0])
+            editor.setReadOnly(self._submitted)
+            language.setEnabled(not self._submitted)
+            self._options_layout.addWidget(editor)
+            def changed():
+                if not self._rendering_question and not self._submitted:
+                    self._draft_answers[question.id] = (editor.toPlainText(), language.currentData() if question.kind == "coding" else None)
+                    self._update_progress()
+            editor.textChanged.connect(changed)
+            language.currentIndexChanged.connect(changed)
+            self._rendering_question = False
+            return
         for option in question.options:
             button = QRadioButton(option.text)
             button.setProperty("option_id", option.id)
@@ -580,6 +708,19 @@ class CandidateAssessmentScreen(QWidget):
         ):
             return
         question = self._exam.questions[self._question_index]
+        if question.kind != "multiple_choice":
+            draft = self._draft_answers.get(question.id)
+            if not isinstance(draft, tuple) or not draft[0].strip():
+                self._status.set_status("Nhập câu trả lời trước khi lưu.", "error")
+                return
+            result = self._controller.save_written_answer(self._active_invitation.id, question.id, *draft)
+            if not result.success:
+                self._status.set_status(result.message or "Không thể lưu bài làm.", "error")
+                return
+            self._saved_answers[question.id] = draft
+            self._update_progress()
+            self._status.set_status("Đã lưu bài làm.", "success")
+            return
         option_id = self._options_group.checkedId()
         if option_id < 0:
             self._status.set_status("Chọn một đáp án trước khi lưu.", "error")
@@ -621,13 +762,70 @@ class CandidateAssessmentScreen(QWidget):
             )
         )
 
+    def _start_monitor(self, session_id) -> bool:
+        if not session_id:
+            self._status.set_status("Không có mã phiên thi để bắt đầu giám sát.", "error")
+            return False
+        result = self._monitor_controller.start_monitoring(session_id)
+        if not result.success:
+            self._status.set_status(result.message or "Không thể bắt đầu giám sát.", "error")
+            return False
+        self._monitor_session_id = session_id
+        self._monitor_was_inactive = False
+        QApplication.instance().applicationStateChanged.connect(self._monitor_app_state)
+        self._monitor_notice.setText("Giám sát tự động đang hoạt động.")
+        return True
+
+    def _monitor_app_state(self, state) -> None:
+        if self._monitor_session_id is None or self._submission_in_progress:
+            return
+        if state == Qt.ApplicationState.ApplicationActive:
+            self._monitor_was_inactive = False
+            return
+        if getattr(self, "_monitor_was_inactive", False):
+            return
+        self._monitor_was_inactive = True
+        result = self._monitor_controller.record_focus_lost(self._monitor_session_id)
+        if result.success:
+            self._monitor_alerts += 1
+            self._monitor_notice.setText(f"Đang giám sát · {self._monitor_alerts} cảnh báo trong lượt này")
+        else:
+            self._monitor_notice.setText(result.message)
+
+    def _stop_monitor(self, *, submitted: bool = False) -> None:
+        self._exam_timer.stop()
+        self._deadline = None
+        session_id = self._monitor_session_id
+        if session_id is None:
+            return
+        self._monitor_session_id = None
+        self._monitor_was_inactive = False
+        app = QApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.disconnect(self._monitor_app_state)
+        if submitted:
+            self._monitor_notice.setText("Đã kết thúc giám sát cùng bài thi.")
+            return
+        result = self._monitor_controller.stop_monitoring(session_id)
+        self._set_exam_controls_enabled(False)
+        self._tabs.setCurrentWidget(self._invitations_tab)
+        self._monitor_notice.setText(
+            "Đã rời phiên thi. Hãy mở lại lời mời để tiếp tục."
+            if result.success else result.message
+        )
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        if not event.spontaneous():
+            self._stop_monitor()
+        super().hideEvent(event)
+
     def _set_exam_controls_enabled(self, enabled: bool) -> None:
         self._save_answer_button.setEnabled(enabled)
         self._submit_exam_button.setEnabled(enabled)
         self._previous_question.setEnabled(False)
         self._next_question.setEnabled(False)
 
-    def _submit_exam(self) -> None:
+    def _submit_exam(self, timed_out: bool = False) -> None:
         if (
             self._controller is None
             or self._active_invitation is None
@@ -636,7 +834,7 @@ class CandidateAssessmentScreen(QWidget):
             or self._submission_in_progress
         ):
             return
-        if any(
+        if not timed_out and any(
             self._draft_answers.get(question.id)
             != self._saved_answers.get(question.id)
             for question in self._exam.questions
@@ -646,15 +844,19 @@ class CandidateAssessmentScreen(QWidget):
                 "Lưu các đáp án đã chọn trước khi nộp bài.", "error"
             )
             return
-        answer = QMessageBox.question(
-            self,
-            "Xác nhận nộp bài",
-            "Bạn chắc chắn muốn nộp bài? Sau khi nộp, đáp án sẽ không thể thay đổi.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
+        if not timed_out and any(q.kind != "multiple_choice" for q in self._exam.questions) and any(q.id not in self._saved_answers for q in self._exam.questions):
+            self._status.set_status("Hoàn thành và lưu tất cả câu trắc nghiệm, tự luận và Coding trước khi nộp.", "error")
             return
+        if not timed_out:
+            answer = QMessageBox.question(
+                self,
+                "Xác nhận nộp bài",
+                "Bạn chắc chắn muốn nộp bài? Sau khi nộp, đáp án sẽ không thể thay đổi.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes or self._submitted or self._submission_in_progress:
+                return
 
         self._submission_in_progress = True
         self._set_exam_controls_enabled(False)
@@ -665,15 +867,16 @@ class CandidateAssessmentScreen(QWidget):
             self._status.set_status(
                 response.message or "Không thể nộp bài.", "error"
             )
-            self._set_exam_controls_enabled(True)
-            self._show_question(self._question_index)
+            if not timed_out:
+                self._set_exam_controls_enabled(True)
+                self._show_question(self._question_index)
             return
 
+        self._stop_monitor(submitted=True)
         self._submitted = True
         self._submitted_invitation_ids.add(self._active_invitation.id)
         self._set_exam_controls_enabled(False)
-        for button in self._option_buttons.values():
-            button.setEnabled(False)
+        self._render_options(self._exam.questions[self._question_index])
         invitation_refresh_error = self.refresh_invitations()
         if (
             response.result is not None
@@ -704,9 +907,36 @@ class CandidateAssessmentScreen(QWidget):
             return
         self._load_result(invitation.id)
 
+    def _refresh_result_tab_clicked(self, index: int) -> None:
+        if self._tabs.widget(index) is self._result_tab:
+            if self._tabs.currentWidget() is self._invitations_tab:
+                selected = self._selected_invitation()
+                if selected is not None and selected.status == "completed":
+                    self._load_result(selected.id)
+                    return
+            self._refresh_result()
+
+    def _refresh_result(self) -> None:
+        invitation_id = self._result_invitation_id
+        if invitation_id is None:
+            invitation = self._selected_invitation()
+            if invitation is not None and (
+                invitation.status == "completed" or invitation.id in self._submitted_invitation_ids
+            ):
+                invitation_id = invitation.id
+            else:
+                completed = [item for item in self._invitations if item.status == "completed"]
+                if len(completed) == 1:
+                    invitation_id = completed[0].id
+        if invitation_id is None:
+            self._status.set_status("Chọn bài đã hoàn thành trong tab Lời mời để xem kết quả.", "info")
+            return
+        self._load_result(invitation_id)
+
     def _load_result(self, invitation_id: int) -> None:
         if self._controller is None:
             return
+        self._result_invitation_id = invitation_id
         self._status.set_status("Đang tải kết quả...", "loading")
         response = self._controller.get_result(invitation_id)
         if not response.success or response.result is None:
@@ -723,6 +953,7 @@ class CandidateAssessmentScreen(QWidget):
         self._tabs.setCurrentWidget(self._result_tab)
 
     def _display_result(self, result: CandidateResult) -> None:
+        self._result_invitation_id = result.invitation_id
         invitation = next(
             (item for item in self._invitations if item.id == result.invitation_id),
             self._active_invitation,
@@ -731,18 +962,30 @@ class CandidateAssessmentScreen(QWidget):
             invitation.assessment_title if invitation else "Kết quả bài thi"
         )
         if result.score is None:
-            score_text = "Chưa có điểm"
+            score_text = "Đang chờ chuyên gia chấm" if result.status == "grading" else "Chưa công bố điểm"
         elif result.max_score is None:
             score_text = f"Điểm: {result.score:g}"
+        elif result.max_score > 0:
+            normalized = 10 * result.score / result.max_score
+            score_text = f"Điểm: {normalized:.2f} / 10 (điểm gốc: {result.score:g} / {result.max_score:g})"
         else:
-            score_text = f"Điểm: {result.score:g} / {result.max_score:g}"
+            score_text = "Chưa xác định thang điểm"
         self._result_score.setText(score_text)
-        self._result_status.setText(f"Trạng thái: {result.status}")
-        self._result_date.setText(
-            f"Hoàn thành: {result.submitted_at}" if result.submitted_at else ""
-        )
+        status_text = {"completed": "Đã nộp bài – chờ công bố", "grading": "Chờ chuyên gia chấm", "graded": "Đã chấm – chờ công bố", "released": "Đã công bố"}.get(result.status, result.status)
+        if result.status == "released" and result.score is not None and result.max_score:
+            status_text += " · " + ("Đạt" if result.score * 100 >= result.max_score * result.pass_percentage else "Không đạt")
+            status_text += f" (ngưỡng {result.pass_percentage}%)"
+        self._result_status.setText(f"Trạng thái: {status_text}")
+        details = [f"Hoàn thành: {result.submitted_at}"] if result.submitted_at else []
+        labels = {"multiple_choice": "Trắc nghiệm", "essay": "Tự luận", "coding": "Lập trình"}
+        order = {"multiple_choice": 0, "essay": 1, "coding": 2}
+        for kind, earned, maximum in sorted(getattr(result, "breakdown", ()), key=lambda row: order.get(row[0], 3)):
+            details.append(f"{labels.get(kind, kind)}: {earned:g}/{maximum:g}")
+        self._result_date.setText("\n".join(details))
         self._status.set_status(result.message or "Đã tải kết quả.", "success")
 
     def _handle_back(self) -> None:
+        self._stop_monitor()
         if self._on_back_cb is not None:
             self._on_back_cb()
+
