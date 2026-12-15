@@ -121,7 +121,7 @@ class _Sidebar(QWidget):
 
     def __init__(self, user: UserModel, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedWidth(264)
+        self.setFixedWidth(242)
         self._user = user
         self._on_logout_cb = None
         self._on_open_candidate_profile_cb = None
@@ -140,16 +140,23 @@ class _Sidebar(QWidget):
     def paintEvent(self, event):  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        gradient = QLinearGradient(0, 0, 0, self.height())
-        gradient.setColorAt(0.0, QColor(COLOR_NAVY_DARK))
-        gradient.setColorAt(1.0, QColor(COLOR_NAVY_MID))
-        path = QPainterPath()
-        path.addRect(0, 0, self.width(), self.height())
-        painter.fillPath(path, QBrush(gradient))
+        painter.fillRect(self.rect(), QColor(COLOR_NAVY_DARK))
 
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 28, 20, 20)
+        layout.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: #102A43; border: 0; }")
+        inner = QWidget()
+        inner.setObjectName("SidebarInner")
+        inner.setStyleSheet("QWidget#SidebarInner { background: #102A43; }")
+        scroll.setWidget(inner)
+        layout.addWidget(scroll)
+        layout = QVBoxLayout(inner)
+        layout.setContentsMargins(14, 20, 14, 16)
         layout.setSpacing(0)
 
         # Logo & App name
@@ -172,7 +179,7 @@ class _Sidebar(QWidget):
         logo_row.addStretch()
         layout.addLayout(logo_row)
 
-        layout.addSpacing(28)
+        layout.addSpacing(20)
 
         # Divider
         div1 = QFrame()
@@ -190,9 +197,9 @@ class _Sidebar(QWidget):
         av_box.setStyleSheet(f"QWidget#SidebarAvatar {{ background:{COLOR_NAVY_LIGHT}; border-radius:22px; }}")
         av_l = QVBoxLayout(av_box)
         av_l.setContentsMargins(0, 0, 0, 0)
-        av_icon = QLabel(ROLE_ICONS.get(self._user.role, "👤"))
+        av_icon = QLabel("".join(part[0].upper() for part in self._user.display_name.split()[:2]) or "SP")
         av_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        av_icon.setStyleSheet("font-size:20px; background:transparent;")
+        av_icon.setStyleSheet("color: white; font-size:14px; font-weight:700; background:transparent; border:none;")
         av_l.addWidget(av_icon)
         avatar_row.addWidget(av_box)
         avatar_row.addSpacing(10)
@@ -210,7 +217,7 @@ class _Sidebar(QWidget):
         avatar_row.addStretch()
         layout.addLayout(avatar_row)
 
-        layout.addSpacing(24)
+        layout.addSpacing(16)
 
 
         # Company navigation is grouped around the actual recruitment journey.
@@ -335,7 +342,7 @@ class _Sidebar(QWidget):
         layout.addSpacing(8)
 
         # Nút đăng xuất
-        logout_btn = QPushButton("  ⏻  Đăng xuất")
+        logout_btn = QPushButton("Đăng xuất")
         logout_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         logout_btn.setFixedHeight(40)
         logout_btn.setStyleSheet(f"""
@@ -358,9 +365,9 @@ class _Sidebar(QWidget):
         layout.addWidget(logout_btn)
 
     def _make_menu_item(self, icon: str, label: str) -> QPushButton:
-        btn = QPushButton(f"  {icon}  {label}")
+        btn = QPushButton(label)
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setFixedHeight(36)
+        btn.setFixedHeight(32)
         btn.setStyleSheet(f"""
             QPushButton {{
                 background: transparent;
@@ -662,169 +669,223 @@ class _ContentArea(QWidget):
         layout.addStretch()
 
     def _setup_company_ui(self) -> None:
-        """Real, actionable recruiting homepage. No dead-end decorative tiles."""
-        from PySide6.QtWidgets import QGridLayout
-
+        """Role-specific workspaces with real server metrics and direct routes."""
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: #F1F5F9; border: 0; }")
         shell = QVBoxLayout(self)
         shell.setContentsMargins(0, 0, 0, 0)
         shell.addWidget(scroll)
-
         body = QWidget()
-        body.setObjectName("CompanyDashboardBody")
-        body.setStyleSheet("QWidget#CompanyDashboardBody { background: #F5F8FC; }")
+        body.setObjectName("WorkspaceBody")
+        body.setStyleSheet("QWidget#WorkspaceBody { background: #F1F5F9; }")
         scroll.setWidget(body)
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(34, 30, 34, 32)
-        layout.setSpacing(18)
+        layout.setContentsMargins(28, 24, 28, 24)
+        layout.setSpacing(16)
 
-        section_labels = {
-            "company": "KHÔNG GIAN DOANH NGHIỆP",
-            "candidate": "KHÔNG GIAN ỨNG VIÊN",
-            "expert": "KHÔNG GIAN CHUYÊN GIA",
-        }
-        eyebrow = QLabel(f"{section_labels.get(self._user.role, 'SKILLPROOF')}  ·  {self._user.display_name}")
-        eyebrow.setStyleSheet(
-            "QLabel { color: #3569A2; background: transparent; font-size: 11px;"
-            " font-weight: 700; }"
-        )
-        layout.addWidget(eyebrow)
-        title = QLabel(ROLE_CONFIG[self._user.role]["title"])
-        title.setWordWrap(True)
-        title.setStyleSheet(
-            "QLabel { color: #142B45; background: transparent;"
-            " font-size: 27px; font-weight: 700; }"
-        )
-        layout.addWidget(title)
-        descriptions = {
-            "company": "Từ đăng tuyển, tiếp nhận ứng viên đến phỏng vấn và đưa ra quyết định.",
-            "candidate": "Khám phá cơ hội nghề nghiệp, theo dõi ứng tuyển và hoàn thiện hồ sơ.",
-            "expert": "Quản lý chuyên môn, hợp tác đánh giá và lịch phỏng vấn.",
-        }
-        description = QLabel(descriptions.get(self._user.role, ""))
-        description.setWordWrap(True)
-        description.setStyleSheet(
-            "QLabel { color: #62748B; background: transparent; font-size: 13px; }"
-        )
-        layout.addWidget(description)
-        layout.addSpacing(9)
+        role = self._user.role
+        config = {
+            "company": (
+                "Tổng quan tuyển dụng", "Quản lý vị trí, hồ sơ và kết quả tuyển dụng.",
+                "Quản lý vị trí", "positions",
+                (("Vị trí đang tuyển", "POSITION_LIST", "positions", "published"),
+                 ("Bài đánh giá", "EXAM_LIST_COMPANY", "exams", None),
+                 ("Lịch phỏng vấn", "LIST_MY_INTERVIEWS", "interviews", "scheduled")),
+                (("Hồ sơ ứng tuyển", "Sàng lọc hồ sơ, gửi lời mời thi và đưa ra quyết định.", "applicants", "Xem hồ sơ"),
+                 ("Kết quả đánh giá", "Theo dõi điểm và công bố kết quả.", "grading", "Xem kết quả"),
+                 ("Phỏng vấn", "Quản lý lịch và đánh giá phỏng vấn.", "interviews", "Xem lịch")),
+                (("Tìm chuyên gia", "expert_search"), ("Hợp đồng", "contracts"), ("Nhiệm vụ", "tasks"),
+                 ("Xác minh chứng chỉ", "certificates"), ("Hồ sơ doanh nghiệp", "company_profile")),
+            ),
+            "candidate": (
+                "Tổng quan ứng tuyển", "Theo dõi cơ hội nghề nghiệp và tiến độ tuyển dụng.",
+                "Khám phá việc làm", "jobs",
+                (("Đơn ứng tuyển", "MARKETPLACE_MY_APPLICATIONS", "applications", None),
+                 ("Lời mời thi", "EXAM_LIST_INVITATIONS", "invitations", None),
+                 ("Lịch phỏng vấn", "LIST_MY_INTERVIEWS", "interviews", "scheduled")),
+                (("Cơ hội việc làm", "Tìm kiếm, lưu việc làm và quản lý đơn của bạn.", "jobs", "Xem việc làm"),
+                 ("Đánh giá năng lực", "Làm bài thi và theo dõi kết quả.", "candidate_assessment", "Xem lời mời"),
+                 ("Phỏng vấn", "Theo dõi lịch hẹn với doanh nghiệp.", "interviews", "Xem lịch")),
+                (("Hồ sơ cá nhân", "candidate_profile"), ("Chứng chỉ của tôi", "certificates")),
+            ),
+            "expert": (
+                "Tổng quan chuyên môn", "Quản lý câu hỏi, đánh giá ứng viên và hợp tác doanh nghiệp.",
+                "Chấm bài", "grading",
+                (("Câu trả lời chờ chấm", "MANUAL_LIST_GRADING", "submissions", "grading"),
+                 ("Nhiệm vụ", "TASK_LIST", "tasks", None),
+                 ("Lịch phỏng vấn", "LIST_MY_INTERVIEWS", "interviews", "scheduled")),
+                (("Ngân hàng câu hỏi", "Soạn và quản lý câu hỏi theo kỹ năng.", "question_bank", "Mở ngân hàng"),
+                 ("Chấm bài chuyên môn", "Chấm tự luận, Coding và ghi nhận phản hồi.", "grading", "Xem bài nộp"),
+                 ("Phỏng vấn", "Tham gia các buổi phỏng vấn được phân công.", "interviews", "Xem lịch")),
+                (("Hợp đồng hợp tác", "contracts"), ("Nhiệm vụ của tôi", "tasks"),
+                 ("Hồ sơ chuyên gia", "expert_profile"), ("Xác minh chứng chỉ", "certificates")),
+            ),
+        }[role]
+        title, description, primary, primary_route, self._metric_specs, items, links = config
+        header = QHBoxLayout()
+        heading = QVBoxLayout()
+        heading.setSpacing(5)
+        heading.addWidget(self._workspace_label(title, 26, "#102A43", True))
+        heading.addWidget(self._workspace_label(description, 13, "#64748B"))
+        header.addLayout(heading, 1)
+        header.addWidget(self._workspace_button(primary, primary_route, primary=True))
+        layout.addLayout(header)
 
-        heading = QLabel({
-            "company": "Quy trình tuyển dụng",
-            "candidate": "Hành trình tìm việc",
-            "expert": "Công việc chuyên môn",
-        }.get(self._user.role, "Chức năng"))
-        heading.setStyleSheet(
-            "QLabel { color: #142B45; background: transparent;"
-            " font-size: 18px; font-weight: 700; }"
-        )
-        layout.addWidget(heading)
+        metric_heading = QHBoxLayout()
+        metric_heading.addWidget(self._workspace_label("Hoạt động của bạn", 16, "#102A43", True))
+        metric_heading.addStretch()
+        self._metric_status = self._workspace_label("Chưa tải số liệu", 11, "#64748B")
+        metric_heading.addWidget(self._metric_status)
+        self._refresh_metrics_button = QPushButton("Làm mới")
+        self._refresh_metrics_button.setStyleSheet(self._workspace_button_style(False))
+        self._refresh_metrics_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._refresh_metrics_button.clicked.connect(self._refresh_metrics)
+        metric_heading.addWidget(self._refresh_metrics_button)
+        layout.addLayout(metric_heading)
 
-        processes = [
-            ("01", "Quản lý vị trí tuyển dụng",
-             "Tạo tin tuyển dụng, cập nhật trạng thái và thiết lập bài đánh giá.",
-             "positions"),
-            ("02", "Tiếp nhận hồ sơ ứng viên",
-             "Xem hồ sơ ứng tuyển, tìm kiếm ứng viên và gửi lời mời.",
-             "applicants"),
-            ("03", "Phỏng vấn ứng viên",
-             "Theo dõi lịch hẹn, trạng thái và nội dung đánh giá.",
-             "interviews"),
-            ("04", "Đánh giá bài làm",
-             "Theo dõi điểm chuyên gia và kết quả đã công bố.",
-             "grading"),
-        ]
-        if self._user.role == "candidate":
-            processes = [
-                ("01", "Khám phá việc làm",
-                 "Tìm kiếm, lưu và ứng tuyển công việc phù hợp.", "jobs"),
-                ("02", "Hồ sơ của tôi",
-                 "Cập nhật thông tin, năng lực và CV.", "candidate_profile"),
-                ("03", "Làm bài đánh giá",
-                 "Xem lời mời và làm bài kiểm tra năng lực.", "candidate_assessment"),
-                ("04", "Theo dõi phỏng vấn",
-                 "Xem lịch và trạng thái buổi phỏng vấn.", "interviews"),
-            ]
-        elif self._user.role == "expert":
-            processes = [
-                ("01", "Hồ sơ chuyên gia",
-                 "Cập nhật chuyên môn và trạng thái cộng tác.", "expert_profile"),
-                ("05", "Ngân hàng câu hỏi", "Soạn câu hỏi và thêm bộ mẫu.", "question_bank"),
-                ("02", "Chấm bài chuyên môn",
-                 "Đánh giá bài tự luận và lập trình.", "grading"),
-                ("03", "Lịch phỏng vấn",
-                 "Theo dõi các buổi phỏng vấn liên quan.", "interviews"),
-                ("04", "Hợp đồng hợp tác",
-                 "Theo dõi hợp đồng và công việc được phân công.", "contracts"),
-            ]
-        grid_holder = QWidget()
-        grid_holder.setObjectName("CompanyActionGrid")
-        grid_holder.setStyleSheet(
-            "QWidget#CompanyActionGrid { background: transparent; }"
-        )
-        grid = QGridLayout(grid_holder)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(16)
+        metrics = QHBoxLayout()
+        metrics.setSpacing(12)
+        self._metric_values = []
+        for label, *_ in self._metric_specs:
+            card, panel = self._workspace_panel()
+            panel.addWidget(self._workspace_label(label, 13, "#475569", True))
+            value = self._workspace_label("—", 30, "#102A43", True)
+            self._metric_values.append(value)
+            panel.addWidget(value)
+            metrics.addWidget(card, 1)
+        layout.addLayout(metrics)
 
-        for i, (number, name, explanation, route) in enumerate(processes):
-            card = QFrame()
-            card.setObjectName("CompanyActionCard")
-            card.setMinimumHeight(176)
-            card.setStyleSheet(
-                "QFrame#CompanyActionCard { background: #FFFFFF;"
-                " border: 1px solid #DEE7F1; border-radius: 14px; }"
-            )
-            panel = QVBoxLayout(card)
-            panel.setContentsMargins(20, 17, 20, 17)
-            panel.setSpacing(9)
-            step = QLabel(f"BƯỚC {number}")
-            step.setStyleSheet(
-                "QLabel { color: #2563A6; background: transparent;"
-                " font-size: 11px; font-weight: 700; }"
-            )
-            panel.addWidget(step)
-            name_label = QLabel(name)
-            name_label.setWordWrap(True)
-            name_label.setStyleSheet(
-                "QLabel { color: #132D4D; background: transparent;"
-                " font-size: 16px; font-weight: 700; }"
-            )
-            panel.addWidget(name_label)
-            desc = QLabel(explanation)
-            desc.setWordWrap(True)
-            desc.setStyleSheet(
-                "QLabel { color: #66768B; background: transparent; font-size: 12px; }"
-            )
-            panel.addWidget(desc)
-            panel.addStretch()
-            action = QPushButton("Mở chức năng")
-            action.setObjectName("CompanyAction")
-            action.setCursor(Qt.CursorShape.PointingHandCursor)
-            action.setStyleSheet(
-                "QPushButton#CompanyAction { background: #2367B1; color: white;"
-                " border: none; border-radius: 8px; padding: 9px 14px;"
-                " font-size: 12px; font-weight: 700; }"
-                "QPushButton#CompanyAction:hover { background: #174F8C; }"
-            )
-            action.clicked.connect(
-                lambda checked=False, target=route: self._open_company_action(target)
-            )
-            panel.addWidget(action, alignment=Qt.AlignmentFlag.AlignRight)
-            grid.addWidget(card, i // 2, i % 2)
-
-        layout.addWidget(grid_holder)
-        footer = QLabel(
-            "Bạn cũng có thể mở trực tiếp từng chức năng từ menu bên trái."
-        )
-        footer.setWordWrap(True)
-        footer.setStyleSheet(
-            "QLabel { color: #697B92; background: transparent; font-size: 12px; }"
-        )
-        layout.addWidget(footer)
+        work = QHBoxLayout()
+        work.setSpacing(14)
+        card, panel = self._workspace_panel()
+        panel.addWidget(self._workspace_label("Công việc", 17, "#102A43", True))
+        for index, (name, explanation, route, button_text) in enumerate(items):
+            if index:
+                panel.addWidget(self._workspace_divider())
+            row = QHBoxLayout()
+            labels = QVBoxLayout()
+            labels.setSpacing(4)
+            labels.addWidget(self._workspace_label(name, 14, "#102A43", True))
+            labels.addWidget(self._workspace_label(explanation, 12, "#64748B"))
+            row.addLayout(labels, 1)
+            row.addWidget(self._workspace_button(button_text, route))
+            panel.addLayout(row)
+        panel.addStretch()
+        work.addWidget(card, 3)
+        quick, quick_panel = self._workspace_panel()
+        quick_panel.addWidget(self._workspace_label("Truy cập nhanh", 17, "#102A43", True))
+        for label, route in links:
+            button = self._workspace_button(label, route)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.setStyleSheet("QPushButton { background: #F8FAFC; color: #23476D; border: 1px solid #E2E8F0; border-radius: 6px; text-align: left; padding: 8px 10px; font-weight: 600; } QPushButton:hover { background: #EAF2FF; border-color: #B4CDF7; }")
+            quick_panel.addWidget(button)
+        quick_panel.addStretch()
+        work.addWidget(quick, 2)
+        layout.addLayout(work)
         layout.addStretch()
+        self._metric_queue = None
+        self._metric_timer = QTimer(self)
+        self._metric_timer.setInterval(100)
+        self._metric_timer.timeout.connect(self._collect_metrics)
+
+    @staticmethod
+    def _workspace_label(text, size, color, strong=False):
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setStyleSheet(f"QLabel {{ background: transparent; border: none; color: {color}; font-size: {size}px; font-weight: {'700' if strong else '400'}; }}")
+        return label
+
+    @staticmethod
+    def _workspace_panel():
+        card = QFrame()
+        card.setObjectName("WorkspacePanel")
+        card.setStyleSheet("QFrame#WorkspacePanel { background: white; border: 1px solid #E2E8F0; border-radius: 9px; }")
+        panel = QVBoxLayout(card)
+        panel.setContentsMargins(16, 15, 16, 15)
+        panel.setSpacing(12)
+        return card, panel
+
+    @staticmethod
+    def _workspace_divider():
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet("background: #E2E8F0; border: none;")
+        return line
+
+    @staticmethod
+    def _workspace_button_style(primary):
+        return ("QPushButton { background: #2563EB; color: white; border: 1px solid #2563EB; border-radius: 6px; padding: 8px 13px; font-size: 12px; font-weight: 600; } QPushButton:hover { background: #1D4ED8; }" if primary else
+                "QPushButton { background: white; color: #2457A0; border: 1px solid #CBD5E1; border-radius: 6px; padding: 8px 12px; font-size: 12px; font-weight: 600; } QPushButton:hover { background: #EFF6FF; border-color: #93B5E6; } QPushButton:disabled { color: #94A3B8; }")
+
+    def _workspace_button(self, label, route, primary=False):
+        button = QPushButton(label)
+        button.setProperty("workspaceRoute", route)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setStyleSheet(self._workspace_button_style(primary))
+        button.setFixedHeight(36)
+        button.clicked.connect(lambda checked=False, target=route: self._open_company_action(target))
+        return button
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if hasattr(self, "_metric_timer"):
+            self._refresh_metrics()
+
+    def _refresh_metrics(self):
+        if self._metric_queue is not None:
+            return
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        from queue import Queue
+        from threading import Thread
+        session = DesktopTcpSession.instance()
+        token = session.get_token()
+        current = session.get_user() or {}
+        if not token or not session.is_connected() or current.get("id", current.get("user_id")) != self._user.id:
+            self._metric_status.setText("Chưa kết nối máy chủ")
+            for label in self._metric_values:
+                label.setText("—")
+            return
+        queue = Queue()
+        self._metric_queue = queue
+        specs = self._metric_specs
+        self._metric_status.setText("Đang tải…")
+        self._refresh_metrics_button.setEnabled(False)
+
+        def fetch():
+            # The worker owns no QWidget; a Qt timer collects the result on the UI thread.
+            values = []
+            for _, action, key, status in specs:
+                try:
+                    response = session.send(action, expected_token=token)
+                    rows = (response.data or {}).get(key) if response.success else None
+                    values.append(sum(1 for row in rows if status is None or row.get("status") == status)
+                                  if isinstance(rows, list) else None)
+                except Exception:
+                    values.append(None)
+            queue.put((token, values))
+
+        Thread(target=fetch, daemon=True).start()
+        self._metric_timer.start()
+
+    def _collect_metrics(self):
+        from queue import Empty
+        from client.network.desktop_tcp_session import DesktopTcpSession
+        try:
+            token, values = self._metric_queue.get_nowait()
+        except Empty:
+            return
+        self._metric_timer.stop()
+        self._metric_queue = None
+        self._refresh_metrics_button.setEnabled(True)
+        if token != DesktopTcpSession.instance().get_token():
+            values = [None] * len(self._metric_values)
+        for label, value in zip(self._metric_values, values):
+            label.setText(str(value) if value is not None else "—")
+        self._metric_status.setText("Đã cập nhật" if all(value is not None for value in values)
+                                    else "Không tải đủ số liệu")
 
     def _open_company_action(self, route: str) -> None:
         if callable(self._on_action):
@@ -1080,6 +1141,10 @@ class DashboardScreen(QWidget):
             "candidate_assessment": self._handle_open_candidate_assessments,
             "expert_profile": self._handle_open_expert_profile,
             "contracts": self._handle_open_contracts,
+            "tasks": self._handle_open_tasks,
+            "expert_search": self._handle_open_expert_search,
+            "company_profile": self._handle_open_company_profile,
+            "certificates": lambda: self._handle_open_extended_workflow("certificates"),
         }
         action = actions.get(route)
         if action is not None:
