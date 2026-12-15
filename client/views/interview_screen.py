@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDateTimeEdit,
     QFormLayout,
+    QGridLayout,
+    QSizePolicy,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -55,7 +57,11 @@ class InterviewScreen(QWidget):
         self._tcp_client     = tcp_client
         self._session_token  = session_token
         self._video_screen   = None   # VideoCallScreen instance khi đang gọi
-        self.setStyleSheet(f"background:{COLOR_OFF_WHITE};")
+        self.setObjectName("InterviewRoot")
+        self.setStyleSheet(f"QWidget#InterviewRoot {{background:{COLOR_OFF_WHITE};}}"
+                           "QLabel {background:transparent;border:none;}"
+                           "QPushButton {min-height:0px;}"
+                           "QSpinBox {min-height:0px;padding:4px 8px;}")
         self._build_ui()
         if controller is None:
             self._status.set_status(
@@ -92,7 +98,8 @@ class InterviewScreen(QWidget):
         layout.addLayout(toolbar)
 
         # ── Splitter dọc: danh sách (trên) | chi tiết có cuộn (dưới) ────────
-        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
         splitter.setHandleWidth(6)
 
         self._table = QTableWidget(0, 4)
@@ -102,14 +109,25 @@ class InterviewScreen(QWidget):
         self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self._table.setMinimumHeight(120)
+        self._table.setMinimumHeight(160)
+        self._table.setWordWrap(True)
+        self._table.setAlternatingRowColors(True)
+        self._table.setShowGrid(False)
+        self._table.verticalHeader().setVisible(False)
+        self._table.verticalHeader().setDefaultSectionSize(44)
+        self._table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in (1, 2, 3):
+            self._table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.Interactive)
+        self._table.setColumnWidth(1, 118)
+        self._table.setColumnWidth(2, 150)
+        self._table.setColumnWidth(3, 105)
         self._table.itemSelectionChanged.connect(self._selection_changed)
         splitter.addWidget(self._table)
 
         # ── Vùng chi tiết ────────────────────────────────────────────────────
         detail_container = QWidget()
         detail_lay = QVBoxLayout(detail_container)
-        detail_lay.setContentsMargins(0, 8, 0, 0)
+        detail_lay.setContentsMargins(0, 0, 6, 0)
         detail_lay.setSpacing(10)
 
         # Liên kết họp + nút tham gia
@@ -119,11 +137,16 @@ class InterviewScreen(QWidget):
             "QFrame#InterviewLinkCard{background:white;"
             "border:1px solid #DCE3EB;border-radius:8px;}"
         )
-        link_lay = QHBoxLayout(link_card)
+        link_lay = QVBoxLayout(link_card)
+        link_lay.setSpacing(10)
+        self._selected_heading = QLabel("Chọn buổi phỏng vấn")
+        self._selected_heading.setWordWrap(True)
+        self._selected_heading.setStyleSheet("font-size:17px;font-weight:700;color:#102A43;")
+        link_lay.addWidget(self._selected_heading)
         link_lay.setContentsMargins(14, 10, 14, 10)
         self._meeting_link = QLabel("Liên kết họp ngoài: chưa có dữ liệu.")
         self._meeting_link.setWordWrap(True)
-        link_lay.addWidget(self._meeting_link, 1)
+        link_lay.addWidget(self._meeting_link)
         self._join_button = QPushButton("Mở link họp ngoài")
         self._join_button.setEnabled(False)
         self._join_button.setStyleSheet(secondary_button_style(font_size=12))
@@ -131,7 +154,7 @@ class InterviewScreen(QWidget):
         link_lay.addWidget(self._join_button)
 
         # Nút Video Call nội bộ (TCP-based) — luôn visible, kết nối khi cần
-        self._btn_video_call = QPushButton("🎥  Gọi video nội bộ")
+        self._btn_video_call = QPushButton("Gọi video nội bộ")
         self._btn_video_call.setStyleSheet(
             "QPushButton{background:#1A5276;color:white;border:none;"
             "border-radius:6px;padding:7px 14px;font-size:12px;font-weight:600;}"
@@ -239,25 +262,31 @@ class InterviewScreen(QWidget):
         ev_lay.addWidget(ev_title)
         self._evaluation_notes = QPlainTextEdit()
         self._evaluation_notes.setPlaceholderText("Nhập nhận xét sau buổi phỏng vấn.")
-        self._evaluation_notes.setMinimumHeight(90)
+        self._evaluation_notes.setMinimumHeight(100)
+        self._evaluation_notes.setMaximumHeight(150)
+        self._evaluation_notes.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         ev_lay.addWidget(self._evaluation_notes)
         # Điểm 4 tiêu chí
         self._scores: list[QSpinBox] = []
         self._score_section = QWidget()
-        score_row = QHBoxLayout(self._score_section)
+        score_row = QGridLayout(self._score_section)
+        score_row.setSpacing(10)
         score_row.setContentsMargins(0, 0, 0, 0)
-        for criterion in ("Kỹ thuật", "Giao tiếp", "Giải quyết vấn đề", "Tổng thể"):
+        for i, criterion in enumerate(("Kỹ thuật", "Giao tiếp", "Giải quyết vấn đề", "Tổng thể")):
             lbl = QLabel(criterion)
             lbl.setStyleSheet("font-size:11px;color:#66768B;")
             sp = QSpinBox()
             sp.setRange(1, 5)
             sp.setValue(3)
-            sp.setFixedWidth(55)
+            sp.setMinimumWidth(85)
+            sp.setFixedHeight(40)
+            sp.setSuffix(" / 5")
             self._scores.append(sp)
-            score_row.addWidget(lbl)
-            score_row.addWidget(sp)
-            score_row.addSpacing(8)
-        score_row.addStretch()
+            field = QVBoxLayout()
+            field.setSpacing(4)
+            field.addWidget(lbl)
+            field.addWidget(sp)
+            score_row.addLayout(field, i // 2, i % 2)
         ev_lay.addWidget(self._score_section)
         self._save_button = QPushButton("Lưu ghi chú")
         self._save_button.setStyleSheet(secondary_button_style(font_size=12))
@@ -277,9 +306,10 @@ class InterviewScreen(QWidget):
         detail_scroll.setWidget(detail_container)
         splitter.addWidget(detail_scroll)
 
-        splitter.setStretchFactor(0, 2)
-        splitter.setStretchFactor(1, 3)
-        splitter.setSizes([220, 400])
+        detail_scroll.setMinimumWidth(320)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([630, 420])
         layout.addWidget(splitter, 1)
 
         # ── Trạng thái nút theo role ──────────────────────────────────────────
@@ -336,9 +366,10 @@ class InterviewScreen(QWidget):
         for item in result.items:
             row = self._table.rowCount()
             self._table.insertRow(row)
-            values = (item.title, item.candidate_name, item.scheduled_at, {"scheduled": "Đã lên lịch", "in_progress": "Đang diễn ra", "completed": "Hoàn thành", "cancelled": "Đã hủy", "no_show": "Vắng mặt"}.get(item.status, item.status))
+            values = (item.title, item.candidate_name, item.scheduled_at.replace("T", " "), {"scheduled": "Đã lên lịch", "in_progress": "Đang diễn ra", "completed": "Hoàn thành", "cancelled": "Đã hủy", "no_show": "Vắng mặt"}.get(item.status, item.status))
             for column, value in enumerate(values):
                 cell = QTableWidgetItem(value)
+                cell.setToolTip(value)
                 if column == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, item.id)
                 self._table.setItem(row, column, cell)
@@ -356,6 +387,7 @@ class InterviewScreen(QWidget):
 
     def _show_interview(self, item: InterviewEntry | None) -> None:
         self._selected = item
+        self._selected_heading.setText(item.title if item else "Chọn buổi phỏng vấn")
         self._company_evaluations.clear()
         if item is None:
             self._meeting_link.setText("Liên kết họp ngoài: chưa có dữ liệu.")
@@ -615,4 +647,5 @@ class InterviewScreen(QWidget):
         self.cleanup_video_call()
         if self._on_back_cb is not None:
             self._on_back_cb()
+
 

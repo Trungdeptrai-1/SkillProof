@@ -818,3 +818,23 @@ def test_candidate_exam_monitor_records_one_alert_without_submitting(qt_app, mon
         assert not screen._submitted
     finally:
         screen.close()
+
+
+
+def test_interview_score_controls_are_readable_and_separate(qt_app):
+    screen = InterviewScreen("expert", InterviewControllerMock())
+    screen.resize(1280, 720)
+    screen.show()
+    screen._table.selectRow(0)
+    qt_app.processEvents()
+    assert len(screen._scores) == 4
+    for score in screen._scores:
+        assert score.width() >= 85
+        assert score.height() >= 40
+        assert score.suffix() == " / 5"
+    for i, score in enumerate(screen._scores):
+        for other in screen._scores[i+1:]:
+            assert not score.geometry().intersects(other.geometry())
+    screen.close()
+    screen.deleteLater()
+    qt_app.processEvents()

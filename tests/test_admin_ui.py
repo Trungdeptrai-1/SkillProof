@@ -338,6 +338,8 @@ def test_admin_dashboard_routes_and_admin_features_use_real_controller(
         or window._dashboard._users_value.text() == "4"
     )
     assert "Ứng viên: 1" in window._dashboard._profiles_detail.text()
+    assert window._dashboard._profile_bars[0][0].text() == "1"
+    assert window._dashboard._profile_bars[0][1].value() == 1
     assert window._dashboard._skills_value.text() == "1"
 
     window._dashboard._users_card_button.click()
@@ -599,3 +601,4 @@ def test_expert_profile_and_tasks_are_reached_from_expert_dashboard(
 
     window.close()
     app.processEvents()
+

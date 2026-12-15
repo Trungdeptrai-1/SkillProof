@@ -47,7 +47,11 @@ class CertificateScreen(QWidget):
         self._role = role
         self._controller = controller
         self._on_back_cb: Callable[[], None] | None = None
-        self.setStyleSheet(f"background:{COLOR_OFF_WHITE};")
+        self.setObjectName("ManagementPage")
+        self.setStyleSheet(f"QWidget#ManagementPage {{ background:{COLOR_OFF_WHITE}; }}"
+                           "QLabel {background:transparent;border:none;}"
+                           "QPushButton {min-height:0px;}"
+                           "QLineEdit, QComboBox {min-height:0px;padding:7px 10px;}")
         self._build_ui()
         if controller is None:
             self._status.set_status(
@@ -96,7 +100,9 @@ class CertificateScreen(QWidget):
         self._table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Stretch
         )
-        self._table.horizontalHeader().setMinimumSectionSize(80)
+        self._table.horizontalHeader().setMinimumSectionSize(70)
+        for column in (3, 4, 5, 6):
+            self._table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self._table.verticalHeader().setVisible(False)
         self._table.verticalHeader().setDefaultSectionSize(42)
         self._table.setAlternatingRowColors(True)
@@ -202,8 +208,8 @@ class CertificateScreen(QWidget):
         right_scroll.setWidgetResizable(True)
         right_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         right_scroll.setWidget(right_container)
-        right_scroll.setMinimumWidth(240)
-        right_scroll.setMaximumWidth(380)
+        right_scroll.setMinimumWidth(300)
+        right_scroll.setMaximumWidth(460)
         splitter.addWidget(right_scroll)
 
         splitter.setStretchFactor(0, 3)
@@ -422,3 +428,4 @@ class CertificateScreen(QWidget):
     def _handle_back(self) -> None:
         if self._on_back_cb is not None:
             self._on_back_cb()
+

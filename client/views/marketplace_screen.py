@@ -24,11 +24,16 @@ QLabel#Status { color: #475569; font-size: 12px; }
 QLineEdit, QTextEdit, QComboBox, QDateTimeEdit { background: white; border: 1px solid #D8E1ED;
     border-radius: 9px; padding: 10px; font-size: 13px; color: #172B4D; selection-background-color: #D9E9FF; }
 QLineEdit:focus, QTextEdit:focus, QComboBox:focus, QDateTimeEdit:focus { border: 1px solid #3185D9; }
-QPushButton { background: white; color: #1E4D7B; border: 1px solid #D8E1ED;
-    border-radius: 9px; padding: 10px 16px; font-weight: 600; }
+QPushButton { min-height: 0px; background: white; color: #1E4D7B; border: 1px solid #D8E1ED;
+    border-radius: 8px; padding: 5px 12px; font-weight: 600; }
 QPushButton:hover { background: #EFF6FF; }
 QPushButton#Primary { background: #2563EB; color: white; border: none; }
 QPushButton#Primary:hover { background: #1D4ED8; }
+QPushButton:disabled, QPushButton#Primary:disabled {
+    background: #F0F4F8; color: #8493A5; border: 1px solid #DFE6EE; }
+QScrollArea#CandidateDetailScroll { background: transparent; border: none; }
+QLabel#ApplicationCount { color: #334E68; font-weight: 600; }
+
 QTableWidget { background: white; alternate-background-color: #F7F9FC;
     border: 1px solid #DCE5F1; border-radius: 10px; gridline-color: #EDF1F7;
     color: #172B4D; selection-background-color: #E3F0FF; selection-color: #102A46; }
@@ -84,7 +89,8 @@ QLabel#TalentEmpty { color: #5E738E; font-size: 13px; background: transparent; }
 
 def button(label: str, callback, primary: bool = False) -> QPushButton:
     widget = QPushButton(label)
-    widget.setMinimumHeight(37)
+    widget.setFixedHeight(42)
+    widget.setCursor(Qt.CursorShape.PointingHandCursor)
     if primary:
         widget.setObjectName("Primary")
     widget.clicked.connect(callback)
@@ -167,8 +173,8 @@ class MarketplaceScreen(QWidget):
 
     def _setup(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(36, 30, 36, 24)
-        outer.setSpacing(20)
+        outer.setContentsMargins(28, 22, 28, 20)
+        outer.setSpacing(12)
         header = QHBoxLayout()
         title = QLabel(
             "Khám phá cơ hội việc làm" if self.role == "candidate"
@@ -271,13 +277,18 @@ class MarketplaceScreen(QWidget):
         # Candidate journey tabs: feed-based navigation + contextual action panels.
         mine = QWidget()
         mine_layout = QVBoxLayout(mine)
-        mine_layout.setSpacing(15)
+        mine_layout.setSpacing(10)
         mine_layout.addWidget(self._candidate_section_heading(
             "Đơn ứng tuyển của tôi",
             "Theo dõi tiến độ xét duyệt hồ sơ, phản hồi đề nghị tuyển dụng và quản lý đơn."
         ))
-        mine_layout.addWidget(button("Làm mới đơn ứng tuyển", self._load_applications),
-                              alignment=Qt.AlignmentFlag.AlignRight)
+        mine_toolbar = QHBoxLayout()
+        self._application_count = QLabel("Đang tải hồ sơ…")
+        self._application_count.setObjectName("ApplicationCount")
+        mine_toolbar.addWidget(self._application_count)
+        mine_toolbar.addStretch()
+        mine_toolbar.addWidget(button("Làm mới đơn ứng tuyển", self._load_applications))
+        mine_layout.addLayout(mine_toolbar)
         self.apps_table = table(["ID", "Vị trí", "Công ty", "Trạng thái",
                                  "Ngày ứng tuyển", "Phản hồi tuyển dụng", "Trả lời đề nghị"])
         self.apps_feed, apps_panel, apps_detail, self.apps_heading, self.apps_summary = self._candidate_feed_sections(
@@ -286,7 +297,12 @@ class MarketplaceScreen(QWidget):
         self.apps_table.itemSelectionChanged.connect(
             lambda: self._candidate_model_selected("applications")
         )
+        self._offer_hint = QLabel("Chọn hồ sơ để xem thao tác phù hợp.")
+        self._offer_hint.setObjectName("CandidateDetailBody")
+        self._offer_hint.setWordWrap(True)
+        apps_detail.addWidget(self._offer_hint)
         apps_actions = QVBoxLayout()
+        apps_actions.setSpacing(10)
         self.withdraw_button = button("Rút đơn ứng tuyển", self._withdraw_selected)
         self.accept_offer_button = button(
             "Chấp nhận đề nghị", lambda: self._respond_selected_offer(True), True
@@ -299,7 +315,8 @@ class MarketplaceScreen(QWidget):
         apps_actions.addWidget(self.decline_offer_button)
         apps_detail.addLayout(apps_actions)
         if hasattr(self.controller, "share_application_documents"):
-            apps_detail.addWidget(button("Tài liệu đã chia sẻ", self._manage_shared_documents))
+            self._shared_documents_button = button("Tài liệu đã chia sẻ", self._manage_shared_documents)
+            apps_detail.addWidget(self._shared_documents_button)
         apps_detail.addStretch()
         self._candidate_feed_layout(mine_layout, self.apps_feed, apps_panel)
         self.tabs.addTab(mine, "Đơn ứng tuyển của tôi")
@@ -427,7 +444,7 @@ class MarketplaceScreen(QWidget):
         panel.setMaximumWidth(520)
         side = QVBoxLayout(panel)
         side.setContentsMargins(23, 22, 23, 22)
-        side.setSpacing(14)
+        side.setSpacing(10)
         title = QLabel(heading)
         title.setObjectName("CandidateDetailHeading")
         title.setWordWrap(True)
@@ -443,7 +460,14 @@ class MarketplaceScreen(QWidget):
         row = QHBoxLayout()
         row.setSpacing(18)
         row.addWidget(feed, 5)
-        row.addWidget(panel, 4)
+        detail_scroll = QScrollArea()
+        detail_scroll.setObjectName("CandidateDetailScroll")
+        detail_scroll.setWidgetResizable(True)
+        detail_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panel.setMaximumWidth(16777215)
+        detail_scroll.setWidget(panel)
+        row.addWidget(detail_scroll, 4)
         parent.addLayout(row, 1)
 
     def _candidate_model_selected(self, kind: str) -> None:
@@ -498,6 +522,8 @@ class MarketplaceScreen(QWidget):
     def _fill_candidate_feed(self, kind: str, rows: list[dict]) -> None:
         model, feed, *_ = self._candidate_views(kind)
         self._candidate_data[kind] = rows
+        if kind == "applications":
+            self._application_count.setText(f"{len(rows)} hồ sơ ứng tuyển")
         feed.blockSignals(True)
         feed.clear()
         for row in rows:
@@ -526,6 +552,13 @@ class MarketplaceScreen(QWidget):
             selected[kind] = self._candidate_data[kind][row] if 0 <= row < len(self._candidate_data[kind]) else None
         app = selected["applications"]
         offer_pending = bool(app and app.get("status") == "offered" and not app.get("offer_response"))
+        self._offer_hint.setText(
+            "Bạn có đề nghị tuyển dụng cần phản hồi." if offer_pending else
+            "Chưa có đề nghị cần phản hồi cho hồ sơ này." if app else
+            "Chọn hồ sơ để xem thao tác phù hợp."
+        )
+        if hasattr(self, "_shared_documents_button"):
+            self._shared_documents_button.setEnabled(app is not None)
         self.accept_offer_button.setEnabled(offer_pending)
         self.decline_offer_button.setEnabled(offer_pending)
         self.withdraw_button.setEnabled(bool(app and app.get("status") in ("submitted", "reviewing", "shortlisted")))
@@ -1411,4 +1444,5 @@ class MarketplaceScreen(QWidget):
             return
         if self._result(self.invitation_controller.cancel(invite_id), "Đã hủy lời mời."):
             self._load_sent_invites()
+
 

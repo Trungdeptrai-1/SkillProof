@@ -103,7 +103,11 @@ class UserManagementScreen(QWidget):
         self._on_back_cb = callback
 
     def _setup_ui(self) -> None:
-        self.setStyleSheet(f"background:{COLOR_OFF_WHITE};")
+        self.setObjectName("ManagementPage")
+        self.setStyleSheet(f"QWidget#ManagementPage {{ background:{COLOR_OFF_WHITE}; }}"
+                           "QLabel {background:transparent;border:none;}"
+                           "QPushButton {min-height:0px;}"
+                           "QLineEdit, QComboBox {min-height:0px;padding:7px 10px;}")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(32, 28, 32, 28)
         layout.setSpacing(14)
@@ -123,7 +127,7 @@ class UserManagementScreen(QWidget):
 
         subtitle = QLabel(
             "Tìm và lọc tài khoản theo tên, vai trò hoặc trạng thái; khóa hay "
-            "mở khóa tài khoản qua Admin Controller."
+            "mở khóa tài khoản trong hệ thống."
         )
         subtitle.setWordWrap(True)
         subtitle.setStyleSheet(f"color:{COLOR_TEXT_MUTED};font-size:13px;")
@@ -171,13 +175,17 @@ class UserManagementScreen(QWidget):
         controls.addWidget(self._role_filter)
         controls.addWidget(self._status_filter)
         controls.addWidget(self._refresh_button)
-        controls.addWidget(self._toggle_active_button)
+        
         layout.addLayout(controls)
 
         self._table = QTableWidget(0, 5)
         self._table.setHorizontalHeaderLabels(
             ["Mã", "Họ tên", "Email", "Vai trò", "Trạng thái"]
         )
+        self._table.setAlternatingRowColors(True)
+        self._table.setShowGrid(False)
+        self._table.verticalHeader().hide()
+        self._table.verticalHeader().setDefaultSectionSize(44)
         self._table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
@@ -193,6 +201,11 @@ class UserManagementScreen(QWidget):
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self._table.itemSelectionChanged.connect(self._selection_changed)
         layout.addWidget(self._table, stretch=1)
+        footer = QHBoxLayout()
+        footer.addWidget(QLabel("Chọn một tài khoản để thay đổi trạng thái."))
+        footer.addStretch()
+        footer.addWidget(self._toggle_active_button)
+        layout.addLayout(footer)
 
         self._toggle_active_button.setEnabled(False)
 
@@ -255,6 +268,10 @@ class UserManagementScreen(QWidget):
                 item = QTableWidgetItem(value)
                 if column == 0:
                     item.setData(Qt.ItemDataRole.UserRole, user.id)
+                item.setToolTip(value)
+                if column == 4:
+                    from PySide6.QtGui import QColor
+                    item.setForeground(QColor("#087F5B" if value in ("Đang hoạt động", "Đang dùng") else "#9A3412"))
                 self._table.setItem(row, column, item)
         self._selection_changed()
 
@@ -323,3 +340,4 @@ class UserManagementScreen(QWidget):
     def _handle_back(self) -> None:
         if self._on_back_cb is not None:
             self._on_back_cb()
+

@@ -220,6 +220,12 @@ class _Sidebar(QWidget):
         layout.addSpacing(16)
 
 
+        overview = QLabel("Tổng quan")
+        overview.setStyleSheet("QLabel {background:#1E4569;color:#FFFFFF;border:1px solid #315B80;"
+                               "border-radius:8px;padding:10px 12px;font-weight:700;}")
+        layout.addWidget(overview)
+        layout.addSpacing(16)
+
         # Company navigation is grouped around the actual recruitment journey.
         # Every entry below already has a MainWindow handler.
         if self._user.role == "company":
@@ -318,7 +324,7 @@ class _Sidebar(QWidget):
         layout.addSpacing(12)
 
         # Trạng thái kết nối TCP
-        tcp_btn = self._make_menu_item("01", "Trạng thái kết nối")
+        tcp_btn = self._make_menu_item("●", "Trạng thái kết nối")
         tcp_btn.setStyleSheet(f"""
             QPushButton {{
                 background: rgba(46,134,222,0.18);
@@ -725,14 +731,23 @@ class _ContentArea(QWidget):
             ),
         }[role]
         title, description, primary, primary_route, self._metric_specs, items, links = config
-        header = QHBoxLayout()
+        hero = QFrame()
+        hero.setObjectName("WorkspaceHero")
+        hero.setStyleSheet("QFrame#WorkspaceHero {background:#102A43;border:0;border-radius:14px;}")
+        header = QHBoxLayout(hero)
+        header.setContentsMargins(24, 22, 24, 22)
+        header.setSpacing(20)
         heading = QVBoxLayout()
-        heading.setSpacing(5)
-        heading.addWidget(self._workspace_label(title, 26, "#102A43", True))
-        heading.addWidget(self._workspace_label(description, 13, "#64748B"))
+        heading.setSpacing(8)
+        heading.addWidget(self._workspace_label(
+            f"Xin chào, {self._user.display_name}", 13, "#B8D5F1", True))
+        heading.addWidget(self._workspace_label(title, 28, "#FFFFFF", True))
+        heading.addWidget(self._workspace_label(description, 13, "#D3E3F3"))
         header.addLayout(heading, 1)
-        header.addWidget(self._workspace_button(primary, primary_route, primary=True))
-        layout.addLayout(header)
+        hero_button = self._workspace_button(primary, primary_route, primary=True)
+        hero_button.setFixedHeight(44)
+        header.addWidget(hero_button)
+        layout.addWidget(hero)
 
         metric_heading = QHBoxLayout()
         metric_heading.addWidget(self._workspace_label("Hoạt động của bạn", 16, "#102A43", True))
@@ -751,17 +766,19 @@ class _ContentArea(QWidget):
         self._metric_values = []
         for label, *_ in self._metric_specs:
             card, panel = self._workspace_panel()
+            card.setMinimumHeight(110)
             panel.addWidget(self._workspace_label(label, 13, "#475569", True))
-            value = self._workspace_label("—", 30, "#102A43", True)
+            value = self._workspace_label("—", 34, "#1D4ED8", True)
             self._metric_values.append(value)
             panel.addWidget(value)
+            panel.addStretch()
             metrics.addWidget(card, 1)
         layout.addLayout(metrics)
 
         work = QHBoxLayout()
         work.setSpacing(14)
         card, panel = self._workspace_panel()
-        panel.addWidget(self._workspace_label("Công việc", 17, "#102A43", True))
+        panel.addWidget(self._workspace_label("Công việc", 19, "#102A43", True))
         for index, (name, explanation, route, button_text) in enumerate(items):
             if index:
                 panel.addWidget(self._workspace_divider())
@@ -776,7 +793,7 @@ class _ContentArea(QWidget):
         panel.addStretch()
         work.addWidget(card, 3)
         quick, quick_panel = self._workspace_panel()
-        quick_panel.addWidget(self._workspace_label("Truy cập nhanh", 17, "#102A43", True))
+        quick_panel.addWidget(self._workspace_label("Truy cập nhanh", 19, "#102A43", True))
         for label, route in links:
             button = self._workspace_button(label, route)
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -802,9 +819,9 @@ class _ContentArea(QWidget):
     def _workspace_panel():
         card = QFrame()
         card.setObjectName("WorkspacePanel")
-        card.setStyleSheet("QFrame#WorkspacePanel { background: white; border: 1px solid #E2E8F0; border-radius: 9px; }")
+        card.setStyleSheet("QFrame#WorkspacePanel { background: white; border: 1px solid #DDE6EF; border-radius: 12px; }")
         panel = QVBoxLayout(card)
-        panel.setContentsMargins(16, 15, 16, 15)
+        panel.setContentsMargins(19, 18, 19, 18)
         panel.setSpacing(12)
         return card, panel
 
@@ -1198,4 +1215,5 @@ class DashboardScreen(QWidget):
     def _handle_open_tcp_demo(self) -> None:
         if callable(self._on_open_tcp_demo_cb):
             self._on_open_tcp_demo_cb()
+
 

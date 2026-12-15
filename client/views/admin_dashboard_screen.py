@@ -8,6 +8,7 @@ from typing import Protocol
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
+    QProgressBar,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -131,23 +132,31 @@ class AdminDashboardScreen(QWidget):
         content_layout.setContentsMargins(32, 28, 32, 28)
         content_layout.setSpacing(16)
 
-        header = QHBoxLayout()
+        hero = QFrame()
+        hero.setObjectName("AdminHero")
+        hero.setStyleSheet("QFrame#AdminHero {background:#102A43;border:0;border-radius:14px;}")
+        header = QHBoxLayout(hero)
+        header.setContentsMargins(24, 22, 24, 22)
         heading = QVBoxLayout()
-        heading.setSpacing(5)
+        heading.setSpacing(7)
+        greeting = QLabel(f"Xin chào, {self._user.display_name}")
+        greeting.setStyleSheet("color:#BAD7F0;font-size:13px;font-weight:600;background:transparent;border:none;")
+        heading.addWidget(greeting)
         title = QLabel("Tổng quan quản trị")
-        title.setStyleSheet("QLabel { color: #102A43; font-size: 26px; font-weight: 700; background: transparent; border: none; }")
+        title.setStyleSheet("QLabel {color:white;font-size:28px;font-weight:700;background:transparent;border:none;}")
         subtitle = QLabel("Quản lý tài khoản, danh mục kỹ năng và chứng chỉ.")
         subtitle.setWordWrap(True)
-        subtitle.setStyleSheet("QLabel { color: #64748B; font-size: 13px; background: transparent; border: none; }")
+        subtitle.setStyleSheet("QLabel {color:#D3E3F3;font-size:13px;background:transparent;border:none;}")
         heading.addWidget(title)
         heading.addWidget(subtitle)
         header.addLayout(heading, 1)
         self._refresh_statistics_button = QPushButton("Làm mới thống kê")
         self._refresh_statistics_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._refresh_statistics_button.setStyleSheet(primary_button_style(font_size=12, padding="8px 14px"))
+        self._refresh_statistics_button.setStyleSheet(primary_button_style(font_size=13, padding="8px 14px"))
+        self._refresh_statistics_button.setFixedHeight(44)
         self._refresh_statistics_button.clicked.connect(self.refresh_statistics)
         header.addWidget(self._refresh_statistics_button)
-        content_layout.addLayout(header)
+        content_layout.addWidget(hero)
         self._statistics_status = QLabel("")
         self._statistics_status.setWordWrap(True)
         content_layout.addWidget(self._statistics_status)
@@ -168,30 +177,57 @@ class AdminDashboardScreen(QWidget):
         statistics.addWidget(skills_statistics)
         content_layout.addLayout(statistics)
 
+        section = QLabel("Quản lý hệ thống")
+        section.setStyleSheet("color:#102A43;font-size:19px;font-weight:700;")
+        content_layout.addWidget(section)
+        workspace = QHBoxLayout()
+        workspace.setSpacing(14)
+        distribution = QFrame()
+        distribution.setObjectName("AdminDistribution")
+        distribution.setStyleSheet("QFrame#AdminDistribution {background:white;border:1px solid #DDE6EF;border-radius:12px;}")
+        d = QVBoxLayout(distribution)
+        d.setContentsMargins(20, 18, 20, 18)
+        d.setSpacing(12)
+        title = QLabel("Phân bố hồ sơ")
+        title.setStyleSheet("color:#102A43;font-size:16px;font-weight:700;")
+        d.addWidget(title)
+        self._profile_bars = []
+        for name, color in (("Ứng viên", "#2563EB"), ("Doanh nghiệp", "#0D9488"), ("Chuyên gia", "#7C3AED")):
+            row = QHBoxLayout()
+            label = QLabel(name)
+            label.setStyleSheet("color:#475569;font-weight:600;")
+            value = QLabel("—")
+            value.setStyleSheet("color:#102A43;font-weight:700;")
+            row.addWidget(label)
+            row.addStretch()
+            row.addWidget(value)
+            d.addLayout(row)
+            bar = QProgressBar()
+            bar.setRange(0, 100)
+            bar.setValue(0)
+            bar.setTextVisible(False)
+            bar.setFixedHeight(10)
+            bar.setStyleSheet("QProgressBar {background:#EAF0F6;border:0;border-radius:5px;}"
+                              f"QProgressBar::chunk {{background:{color};border-radius:5px;}}")
+            d.addWidget(bar)
+            self._profile_bars.append((value, bar))
+        d.addStretch()
+        workspace.addWidget(distribution, 2)
         cards = QVBoxLayout()
-        cards.setSpacing(16)
+        cards.setSpacing(10)
         users_card, self._users_card_button = self._action_card(
-            "Quản lý người dùng",
-            "Tìm, lọc và cập nhật trạng thái tài khoản.",
-            "Quản lý tài khoản",
-            self._open_users,
-        )
+            "Quản lý người dùng", "Tìm, lọc và cập nhật trạng thái tài khoản.",
+            "Quản lý tài khoản", self._open_users)
         skills_card, self._skills_card_button = self._action_card(
-            "Quản lý kỹ năng",
-            "Tạo, chỉnh sửa và kích hoạt hoặc ngừng sử dụng kỹ năng.",
-            "Quản lý kỹ năng",
-            self._open_skills,
-        )
+            "Quản lý kỹ năng", "Tạo, chỉnh sửa và quản lý danh mục kỹ năng.",
+            "Quản lý kỹ năng", self._open_skills)
         certificates_card, self._certificates_card_button = self._action_card(
-            "Chứng chỉ",
-            "Cấp, xác minh và thu hồi chứng chỉ.",
-            "Quản lý chứng chỉ",
-            self._open_certificates,
-        )
-        cards.addWidget(users_card)
-        cards.addWidget(skills_card)
-        cards.addWidget(certificates_card)
-        content_layout.addLayout(cards)
+            "Chứng chỉ", "Cấp, xác minh và thu hồi chứng chỉ.",
+            "Quản lý chứng chỉ", self._open_certificates)
+        for card in (users_card, skills_card, certificates_card):
+            cards.addWidget(card)
+        workspace.addLayout(cards, 3)
+        content_layout.addLayout(workspace)
 
         content_layout.addStretch()
 
@@ -226,6 +262,11 @@ class AdminDashboardScreen(QWidget):
         )
         layout.addWidget(identity)
         layout.addSpacing(20)
+        overview = QLabel("Tổng quan")
+        overview.setStyleSheet("background:#1E4569;color:white;border:1px solid #315B80;"
+                               "border-radius:8px;padding:10px;font-weight:700;")
+        layout.addWidget(overview)
+        layout.addSpacing(12)
 
         self._users_nav_button = QPushButton("  Người dùng")
         self._users_nav_button.clicked.connect(self._open_users)
@@ -268,13 +309,13 @@ class AdminDashboardScreen(QWidget):
     ) -> tuple[QFrame, QPushButton]:
         card = QFrame()
         card.setObjectName("AdminActionCard")
-        card.setMinimumHeight(76)
+        card.setMinimumHeight(92)
         card.setStyleSheet(
             f"QFrame#AdminActionCard {{ background:{COLOR_WHITE};border:1px solid {COLOR_LIGHT_GRAY};"
             "border-radius:9px; }"
         )
         card_layout = QHBoxLayout(card)
-        card_layout.setContentsMargins(20, 18, 20, 18)
+        card_layout.setContentsMargins(16, 14, 16, 14)
         title_label = QLabel(title)
         title_label.setStyleSheet(
             f"color:{COLOR_NAVY_DARK};font-size:16px;font-weight:700;"
@@ -287,6 +328,7 @@ class AdminDashboardScreen(QWidget):
         button = QPushButton(button_text)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setStyleSheet(primary_button_style(font_size=12, padding="8px 14px"))
+        button.setFixedHeight(42)
         button.clicked.connect(callback)
         labels = QVBoxLayout()
         labels.setSpacing(4)
@@ -376,6 +418,12 @@ class AdminDashboardScreen(QWidget):
             + statistics.expert_profiles
         )
         self._profiles_value.setText(str(total_profiles))
+        for (label, bar), count in zip(self._profile_bars, (
+            statistics.candidate_profiles, statistics.company_profiles, statistics.expert_profiles
+        )):
+            label.setText(str(count))
+            bar.setRange(0, max(1, total_profiles))
+            bar.setValue(count)
         self._profiles_detail.setText(
             f"Ứng viên: {statistics.candidate_profiles}\n"
             f"Doanh nghiệp: {statistics.company_profiles}\n"
@@ -392,6 +440,14 @@ class AdminDashboardScreen(QWidget):
         self._statistics_status.setText("Thống kê đã được cập nhật.")
 
     def _show_statistics_error(self, message: str) -> None:
+        for value, detail in ((self._users_value, self._users_detail),
+                              (self._profiles_value, self._profiles_detail),
+                              (self._skills_value, self._skills_detail)):
+            value.setText("—")
+            detail.clear()
+        for label, bar in self._profile_bars:
+            label.setText("—")
+            bar.setValue(0)
         self._statistics_status.setStyleSheet(
             "color:#B42318;font-size:12px;font-weight:600;"
         )
@@ -413,4 +469,5 @@ class AdminDashboardScreen(QWidget):
         auth_controller.logout()
         if self._on_logout_cb is not None:
             self._on_logout_cb()
+
 

@@ -112,3 +112,23 @@ def test_candidate_empty_tabs_show_guidance_not_fake_entries():
     screen.close()
     screen.deleteLater()
     app.processEvents()
+
+
+
+def test_application_actions_have_separate_geometry_at_laptop_size():
+    app = QApplication.instance() or QApplication([])
+    screen = MarketplaceScreen("candidate", controller=CandidateData(),
+                               invitation_controller=Invitations())
+    screen.resize(1280, 720)
+    screen.tabs.setCurrentIndex(1)
+    screen.show()
+    app.processEvents()
+    buttons = (screen.withdraw_button, screen.accept_offer_button, screen.decline_offer_button)
+    for button in buttons:
+        assert button.height() >= 38
+    for upper, lower in zip(buttons, buttons[1:]):
+        assert upper.geometry().bottom() < lower.geometry().top()
+    assert screen._application_count.text() == "2 hồ sơ ứng tuyển"
+    screen.close()
+    screen.deleteLater()
+    app.processEvents()
