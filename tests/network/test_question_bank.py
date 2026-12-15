@@ -140,6 +140,9 @@ def _workflow(low_score=False, expired=False):
         assert call("company", "CERTIFICATE_VERIFY", cert_code=code)["certificate"]["status"] == "revoked"
         call("admin", "CERTIFICATE_ISSUE", True, user_id=ids["candidate"], skill_id=skill)
         assert result["released"] is True
+        dossier = call("company","MARKETPLACE_APPLICATION_DETAIL",application_id=app_id)
+        assert dossier["results"][0]["score"] == 10
+        assert len(dossier["results"][0]["breakdown"]) == 3
         assert {r["kind"]: r["score"] for r in result["breakdown"]} == {"multiple_choice": 3, "essay": 3, "coding": 4}
         # Historic clients left completed assessments in shortlisted. Reuse the exact result.
         conn.execute("UPDATE job_applications SET status='shortlisted' WHERE id=?", (app_id,))
@@ -164,6 +167,10 @@ def _workflow(low_score=False, expired=False):
         call("expert", "SUBMIT_INTERVIEW_EVALUATION", **evaluation)
         assert call("company", "INTERVIEW_DETAIL", interview_id=interview)["evaluations"][0]["feedback"] == "Good"
         assert not call("candidate", "INTERVIEW_DETAIL", interview_id=interview)["evaluations"]
+        dossier = call("company","MARKETPLACE_APPLICATION_DETAIL",application_id=app_id)
+        assert dossier["interview"]["id"] == interview
+        assert dossier["interview_evaluations"][0]["feedback"] == "Good"
+        assert not call("candidate","MARKETPLACE_APPLICATION_DETAIL",application_id=app_id)["interview_evaluations"]
         call("company", "MARKETPLACE_DECIDE_AFTER_INTERVIEW", application_id=app_id, decision="offered", note="Pass")
         call("candidate", "MARKETPLACE_RESPOND_OFFER", application_id=app_id, accepted=True)
         call("candidate", "MARKETPLACE_RESPOND_OFFER", True, application_id=app_id, accepted=False)

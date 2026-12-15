@@ -1320,6 +1320,9 @@ def handle_marketplace_action(
     session = _require_session(payload)
     if session is None:
         return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+    if action in ("MARKETPLACE_APPLICATION_DETAIL", "MARKETPLACE_APPLICATION_DOWNLOAD", "MARKETPLACE_SHARE_DOCUMENTS", "MARKETPLACE_SCREENING_NOTE"):
+        from server.network.application_documents import handle
+        return handle(action, payload, connection, session)
     try:
         if action == "MARKETPLACE_GET_DISCOVERABLE":
             if session.role != "candidate":
@@ -1459,6 +1462,9 @@ def handle_marketplace_action(
                 return {}, "job_id không hợp lệ."
             if len(cover_letter) > 4000:
                 return {}, "Cover letter không được vượt quá 4000 ký tự."
+            share = payload.get("share_documents", False)
+            if type(share) is not bool:
+                return {}, "Xác nhận chia sẻ không hợp lệ."
             existing = connection.execute(
                 "SELECT id FROM job_applications WHERE job_posting_id=? AND candidate_id=?",
                 (job_id, session.user_id),
@@ -1471,6 +1477,9 @@ def handle_marketplace_action(
                        VALUES(?,?,?) ON CONFLICT(job_posting_id,candidate_id) DO NOTHING""",
                     (job_id, session.user_id, cover_letter),
                 )
+                if cursor.rowcount and share:
+                    from server.network.application_documents import share_documents
+                    share_documents(connection, int(cursor.lastrowid), session.user_id)
                 connection.commit()
             except sqlite3.IntegrityError:
                 connection.rollback()
@@ -2898,6 +2907,12 @@ def _dispatch_unlocked(
         return handle_register(payload, connection=connection)
     if action_upper.startswith("SETUP_"):
         return handle_setup_action(action_upper, payload, connection=connection)
+    if action_upper.startswith("PROFILE_DOCUMENT_"):
+        actor = _require_session(payload)
+        if actor is None:
+            return {}, "Phiên TCP không hợp lệ hoặc đã hết hạn."
+        from server.network.application_documents import handle
+        return handle(action_upper, payload, connection, actor)
     if action_upper in ("PROFILE_GET", "PROFILE_SAVE"):
         return (
             handle_profile_get(payload, connection=connection)

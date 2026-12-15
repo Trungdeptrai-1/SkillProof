@@ -267,7 +267,7 @@ class DesktopTcpSession:
             response = client.send(action, request_payload)
             elapsed_ms = round((time.monotonic() - started) * 1000, 1)
             safe_payload = dict(request_payload)
-            for key in ("password","confirm_password","session_token","answer_text","answer_code","feedback","cover_letter"):
+            for key in ("password","confirm_password","session_token","answer_text","answer_code","feedback","cover_letter","content_b64"):
                 if key in safe_payload:
                     safe_payload[key] = "***"
             entry = {
@@ -413,3 +413,4 @@ class DesktopTcpSession:
     @property
     def port(self) -> int:
         return self._port
+

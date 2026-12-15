@@ -240,10 +240,44 @@ class RemoteProfileAdapter(RemoteSessionAdapter):
             return RemoteProfileResult(False, error, status="db_error")
         return self.get_profile()
 
+    def list_documents(self):
+        data, error = self._send("PROFILE_DOCUMENT_LIST")
+        return RemoteResult(not error, error or "", data)
+
+    def upload_document(self, kind, source_file_path):
+        import base64
+        from pathlib import Path
+        try:
+            path = Path(source_file_path)
+            if path.suffix.lower() != ".pdf":
+                return RemoteResult(False, "Chỉ chấp nhận PDF.")
+            with path.open("rb") as file:
+                content = file.read(2*1024*1024+1)
+            if not content.startswith(b"%PDF-") or len(content)>2*1024*1024:
+                return RemoteResult(False, "PDF không hợp lệ hoặc vượt quá 2 MB.")
+        except OSError:
+            return RemoteResult(False, "Không đọc được tài liệu.")
+        data, error = self._send("PROFILE_DOCUMENT_UPLOAD", {
+            "kind": kind, "filename": path.name, "content_b64": base64.b64encode(content).decode("ascii")
+        })
+        return RemoteResult(not error, error or (data or {}).get("message", ""), data)
+
+    def download_document(self, kind):
+        data, error = self._send("PROFILE_DOCUMENT_DOWNLOAD", {"kind": kind})
+        return RemoteResult(not error, error or "", data)
+
+    def delete_document(self, kind):
+        data, error = self._send("PROFILE_DOCUMENT_DELETE", {"kind": kind})
+        return RemoteResult(not error, error or (data or {}).get("message", ""), data)
+
     def save_cv(self, source_file_path: str):
-        return RemoteProfileResult(False, "Tính năng tải CV chưa được hỗ trợ qua remote adapter.", None)
+        result = self.upload_document("cv", source_file_path)
+        if not result.success:
+            return RemoteProfileResult(False, result.message)
+        return self.get_profile()
 
     def get_cv_path(self):
+        # Remote PDF is not a local path; use download_document.
         return None
 
 
@@ -654,8 +688,23 @@ class RemoteMarketplaceAdapter(RemoteSessionAdapter):
             result.data = (result.data or {}).get("jobs", [])
         return result
 
-    def apply(self, job_id, cover_letter=""):
-        return self._result("MARKETPLACE_APPLY", {"job_id": job_id, "cover_letter": cover_letter})
+    def apply(self, job_id, cover_letter="", *, share_documents=False):
+        return self._result("MARKETPLACE_APPLY", {"job_id": job_id, "cover_letter": cover_letter, "share_documents": share_documents})
+
+    def list_profile_documents(self):
+        return self._result("PROFILE_DOCUMENT_LIST")
+
+    def application_detail(self, application_id):
+        return self._result("MARKETPLACE_APPLICATION_DETAIL", {"application_id": application_id})
+
+    def save_screening_note(self, application_id, note):
+        return self._result("MARKETPLACE_SCREENING_NOTE", {"application_id": application_id, "note": note})
+
+    def application_document(self, application_id, kind):
+        return self._result("MARKETPLACE_APPLICATION_DOWNLOAD", {"application_id": application_id, "kind": kind})
+
+    def share_application_documents(self, application_id, share):
+        return self._result("MARKETPLACE_SHARE_DOCUMENTS", {"application_id": application_id, "share": share})
 
     def my_applications(self):
         result = self._result("MARKETPLACE_MY_APPLICATIONS")

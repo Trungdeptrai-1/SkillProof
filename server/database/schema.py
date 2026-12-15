@@ -159,6 +159,8 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
     migrate_hiring_decisions(conn)
     from server.database.offer_response_migration import migrate_offer_responses
     migrate_offer_responses(conn)
+    from server.network.application_documents import migrate_application_documents
+    migrate_application_documents(conn)
 
 
 # ── MIG-001 ───────────────────────────────────────────────────────────────────
