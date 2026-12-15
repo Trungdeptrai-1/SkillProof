@@ -70,6 +70,7 @@ class AdminDashboardScreen(QWidget):
         self.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
         self._user = user
         self._controller = controller
+        self.on_open_tcp_demo = None
         self._on_logout_cb: Callable[[], None] | None = None
         self._on_open_users_cb: Callable[[], None] | None = None
         self._on_open_skills_cb: Callable[[], None] | None = None
@@ -274,7 +275,10 @@ class AdminDashboardScreen(QWidget):
         self._skills_nav_button.clicked.connect(self._open_skills)
         self._certificates_nav_button = QPushButton("  Chứng chỉ")
         self._certificates_nav_button.clicked.connect(self._open_certificates)
+        self._tcp_nav_button = QPushButton("  Giám sát TCP")
+        self._tcp_nav_button.clicked.connect(self._open_tcp_monitor)
         for button in (
+            self._tcp_nav_button,
             self._users_nav_button,
             self._skills_nav_button,
             self._certificates_nav_button,
@@ -452,6 +456,10 @@ class AdminDashboardScreen(QWidget):
             "color:#B42318;font-size:12px;font-weight:600;"
         )
         self._statistics_status.setText(message)
+
+    def _open_tcp_monitor(self) -> None:
+        if callable(self.on_open_tcp_demo):
+            self.on_open_tcp_demo()
 
     def _open_users(self) -> None:
         if self._on_open_users_cb is not None:

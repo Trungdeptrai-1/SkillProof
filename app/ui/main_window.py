@@ -265,6 +265,7 @@ class MainWindow(QMainWindow):
             dashboard.on_open_users = self._show_user_management
             dashboard.on_open_skills = self._show_skill_management
             dashboard.on_open_certificates = self._show_certificates
+            dashboard.on_open_tcp_demo = self._show_tcp_demo
         else:
             dashboard = DashboardScreen(user)
             dashboard.on_logout = self._on_logout

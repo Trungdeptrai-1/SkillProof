@@ -156,3 +156,41 @@ def test_monitor_filters_and_exports_metadata(qt_app, monkeypatch, tmp_path):
         assert not screen._history_timer.isActive()
         screen.deleteLater()
         qt_app.processEvents()
+
+
+def test_activity_monitor_actor_filter_and_csv(qt_app, monkeypatch, tmp_path):
+    import csv
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    from client.views.tcp_demo_screen import TCPDemoScreen
+    session = DesktopTcpSession.instance()
+    monkeypatch.setattr(session, "get_token", lambda: "test-token")
+    monkeypatch.setattr(TCPDemoScreen, "_request_activity", lambda self: None)
+    screen = TCPDemoScreen()
+    try:
+        screen._handle_activity(True, ("test-token", {"scope": "all", "active_connections": 4,
+            "entries": [
+                {"action": "MARKETPLACE_APPLY", "account": "Nguyen Van An", "role": "candidate",
+                 "request_id": "apply-id", "success": True, "response_received": True, "latency_ms": 3,
+                 "peer": "127.0.0.1:1234", "object_ids": {"job_id": 12}},
+                {"action": "POSITION_CREATE", "account": "FPT", "role": "company",
+                 "request_id": "create-id", "success": True, "response_received": True, "latency_ms": 5},
+            ]}))
+        assert screen._metrics["connections"].text() == "4"
+        assert screen._log_table.rowCount() == 2
+        screen._role_filter.setCurrentIndex(screen._role_filter.findData("candidate"))
+        assert screen._log_table.rowCount() == 1
+        screen._log_table.selectRow(0)
+        assert "Nguyen Van An" in screen._log_view.toPlainText()
+        assert "job_id=12" in screen._log_view.toPlainText()
+        out = tmp_path / "activity.csv"
+        screen._write_csv(out)
+        with out.open(encoding="utf-8-sig") as stream:
+            row = next(csv.DictReader(stream))
+        assert row["role"] == "candidate" and row["account"] == "Nguyen Van An"
+        assert row["request_id"] == "apply-id"
+        screen._action_filter.setText("FPT")
+        assert screen._log_table.rowCount() == 0
+    finally:
+        screen.cleanup()
+        screen.deleteLater()
+        qt_app.processEvents()
