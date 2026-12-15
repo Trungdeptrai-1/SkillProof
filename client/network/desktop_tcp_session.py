@@ -138,6 +138,8 @@ class DesktopTcpSession:
                     self._user_id = int(resp.data.get("user", {}).get("user_id", resp.data.get("user", {}).get("id", 0)))
                     self._role = str(resp.data.get("user", {}).get("role", ""))
                     self._user = resp.data.get("user", {})
+                    self._request_log.clear()
+                    self._host, self._port = target_host, target_port
 
                 logger.info(
                     "DesktopTcpSession: connected to %s:%d token[0:8]=%s",
@@ -195,6 +197,7 @@ class DesktopTcpSession:
                     self._user_id = 0
                     self._role = ""
                     self._user = None
+                    self._request_log.clear()
                 if on_success:
                     on_success(response.data)
             except Exception as exc:
@@ -222,6 +225,7 @@ class DesktopTcpSession:
             self._user_id = 0
             self._role = ""
             self._user = None
+            self._request_log.clear()
 
         if client and token:
             with self._request_lock:
@@ -262,29 +266,42 @@ class DesktopTcpSession:
             request_payload = dict(payload or {})
             if token:
                 request_payload["session_token"] = token
+            # TCPClient records all of its traffic (including login, ping and
+            # direct signaling). Keep the existing injected-client contract.
+            if callable(getattr(client, "get_request_log", None)):
+                return client.send(action, request_payload)
+
+            # Compatibility for injected clients without TCPClient instrumentation.
             import time
+            from datetime import datetime
             started = time.monotonic()
             response = client.send(action, request_payload)
-            elapsed_ms = round((time.monotonic() - started) * 1000, 1)
-            safe_payload = dict(request_payload)
-            for key in ("password","confirm_password","session_token","answer_text","answer_code","feedback","cover_letter","content_b64"):
-                if key in safe_payload:
-                    safe_payload[key] = "***"
             entry = {
+                "timestamp": datetime.now().astimezone().isoformat(timespec="milliseconds"),
+                "request_id": getattr(response, "request_id", ""),
                 "action": action,
-                "payload": safe_payload,
+                "payload": {key: "***" for key in request_payload},
                 "success": response.success,
-                "latency_ms": elapsed_ms,
-                "error": response.error,
+                "latency_ms": round((time.monotonic() - started) * 1000, 1),
+                "response_received": True,
+                "response_fields": sorted(str(key) for key in (response.data or {}))
+                                   if isinstance(response.data, dict) else [],
+                "error": None if response.success else "SERVER_ERROR",
             }
             with self._conn_lock:
-                self._request_log.append(entry)
-                self._request_log[:] = self._request_log[-100:]
+                if self._client is client:
+                    self._request_log.append(entry)
+                    self._request_log[:] = self._request_log[-100:]
             return response
 
     def get_request_log(self):
         with self._conn_lock:
-            return [dict(entry) for entry in reversed(self._request_log)]
+            client = self._client
+            fallback = [{**entry, "payload": dict(entry.get("payload") or {}),
+                         "response_fields": list(entry.get("response_fields") or [])}
+                        for entry in reversed(self._request_log)]
+        get_log = getattr(client, "get_request_log", None)
+        return get_log() if callable(get_log) else fallback
 
     def ping_async(self, on_result: Callable[[bool, float, str], None]) -> None:
         def _work() -> None:
@@ -413,4 +430,5 @@ class DesktopTcpSession:
     @property
     def port(self) -> int:
         return self._port
+
 

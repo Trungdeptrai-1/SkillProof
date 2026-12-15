@@ -26,6 +26,9 @@ from __future__ import annotations
 import logging
 import socket
 import uuid
+import threading
+import time
+from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -104,6 +107,8 @@ class TCPClient:
         self._port    = port
         self._timeout = timeout
         self._sock: socket.socket | None = None
+        self._history_lock = threading.Lock()
+        self._history: list[dict[str, Any]] = []
 
     # ── Trạng thái ───────────────────────────────────────────────────────────
 
@@ -206,6 +211,50 @@ class TCPClient:
         TCPClientError
             Các lỗi mạng khác.
         """
+        # Record metadata only, never credentials, tokens, CVs, exam answers
+        # or other payload/response values. Each connection owns its history.
+        req_id = request_id or str(uuid.uuid4())
+        started = time.monotonic()
+        timestamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
+        response = None
+        failure = None
+        try:
+            response = self._send_request(action, payload, request_id=req_id)
+            return response
+        except Exception as exc:
+            failure = type(exc).__name__
+            raise
+        finally:
+            entry = {
+                "timestamp": timestamp,
+                "request_id": req_id,
+                "action": action,
+                "success": bool(response and response.success),
+                "latency_ms": round((time.monotonic() - started) * 1000, 1),
+                "response_received": response is not None,
+                "payload": {str(key): "***" for key in (payload or {})}
+                           if isinstance(payload, dict) else {},
+                "response_fields": sorted(str(key) for key in response.data)
+                                   if response and isinstance(response.data, dict) else [],
+                "error": failure or ("SERVER_ERROR" if response is not None and not response.success else None),
+            }
+            with self._history_lock:
+                self._history.append(entry)
+                self._history[:] = self._history[-100:]
+
+    def get_request_log(self) -> list[dict[str, Any]]:
+        """Return newest first; callers cannot mutate stored metadata."""
+        with self._history_lock:
+            return [
+                {**entry, "payload": dict(entry["payload"]),
+                 "response_fields": list(entry["response_fields"])}
+                for entry in reversed(self._history)
+            ]
+
+    def _send_request(
+        self, action: str, payload: dict[str, Any] | None = None,
+        *, request_id: str | None = None,
+    ) -> ClientResponse:
         if self._sock is None:
             raise NotConnectedError()
 
@@ -268,3 +317,4 @@ class TCPClient:
     def __repr__(self) -> str:
         status = "connected" if self.is_connected else "disconnected"
         return f"TCPClient({self._host}:{self._port}, {status})"
+

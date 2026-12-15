@@ -107,3 +107,52 @@ def test_late_network_response_after_diagnostic_is_deleted(qt_app, monkeypatch):
         # An in-flight callback after deletion must only enqueue Python data.
         worker.submit(info_callback, True, {"app_name": "SkillProof"}, "").result()
         worker.submit(ping_callback, True, 3.0, "PONG").result()
+
+
+
+def test_monitor_filters_and_exports_metadata(qt_app, monkeypatch, tmp_path):
+    import csv
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    from client.views.tcp_demo_screen import TCPDemoScreen
+
+    entries = [
+        {"timestamp": "2026-12-15T12:00:00.123+07:00", "action": "PING",
+         "request_id": "ping-id", "success": True, "latency_ms": 2.0,
+         "response_received": True, "payload": {}, "response_fields": ["pong"]},
+        {"timestamp": "2026-12-15T11:59:00.123+07:00", "action": "LOGIN",
+         "request_id": "login-id", "success": False, "latency_ms": 8.0,
+         "response_received": True, "payload": {"password": "***"},
+         "response_fields": [], "error": "SERVER_ERROR"},
+    ]
+    session = DesktopTcpSession.instance()
+    monkeypatch.setattr(session, "get_request_log", lambda: list(entries))
+    screen = TCPDemoScreen()
+    try:
+        assert screen._log_table.rowCount() == 2
+        assert screen._metrics["average"].text() == "5.0 ms"
+        screen._action_filter.setText("LOGIN")
+        assert screen._log_table.rowCount() == 1
+        screen._log_table.selectRow(0)
+        assert "login-id" in screen._log_view.toPlainText()
+        assert "password" in screen._log_view.toPlainText()
+        screen._status_filter.setCurrentIndex(1)
+        assert screen._log_table.rowCount() == 0
+        screen._status_filter.setCurrentIndex(2)
+        assert screen._log_table.rowCount() == 1
+        output = tmp_path / "monitor.csv"
+        screen._write_csv(str(output))
+        with output.open(encoding="utf-8-sig", newline="") as file:
+            rows = list(csv.DictReader(file))
+        assert len(rows) == 1
+        assert rows[0]["request_id"] == "login-id"
+        assert rows[0]["request_fields"] == "password"
+        screen._action_filter.clear()
+        screen._status_filter.setCurrentIndex(0)
+        entries.clear()
+        screen._poll_history()
+        assert screen._log_table.rowCount() == 0
+    finally:
+        screen.cleanup()
+        assert not screen._history_timer.isActive()
+        screen.deleteLater()
+        qt_app.processEvents()
