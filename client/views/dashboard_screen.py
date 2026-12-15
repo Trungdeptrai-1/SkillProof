@@ -843,7 +843,7 @@ class _ContentArea(QWidget):
         session = DesktopTcpSession.instance()
         token = session.get_token()
         current = session.get_user() or {}
-        if not token or not session.is_connected() or current.get("id", current.get("user_id")) != self._user.id:
+        if not token or not session.is_connected or current.get("id", current.get("user_id")) != self._user.id:
             self._metric_status.setText("Chưa kết nối máy chủ")
             for label in self._metric_values:
                 label.setText("—")

@@ -116,6 +116,7 @@ def test_workspace_uses_real_metrics_and_preserves_unknown_values(monkeypatch):
     class Session:
         def get_token(self): return "test"
         def get_user(self): return {"id": user.id}
+        @property
         def is_connected(self): return True
         def send(self, action, *, expected_token):
             assert expected_token == "test"
@@ -135,6 +136,28 @@ def test_workspace_uses_real_metrics_and_preserves_unknown_values(monkeypatch):
             break
     assert calls == ["POSITION_LIST", "EXAM_LIST_COMPANY", "LIST_MY_INTERVIEWS"]
     assert [label.text() for label in screen._content._metric_values] == ["1", "0", "—"]
+    screen.close()
+    screen.deleteLater()
+    app.processEvents()
+
+
+def test_workspace_disconnected_session_is_not_called(monkeypatch):
+    from client.network.desktop_tcp_session import DesktopTcpSession
+    app = QApplication.instance() or QApplication([])
+    user = _company()
+    class Session:
+        def get_token(self): return "test"
+        def get_user(self): return {"id": user.id}
+        @property
+        def is_connected(self): return False
+        def send(self, *args, **kwargs):
+            raise AssertionError("Disconnected workspace must not request metrics")
+    monkeypatch.setattr(DesktopTcpSession, "instance", classmethod(lambda cls: Session()))
+    screen = DashboardScreen(user)
+    screen._content._refresh_metrics()
+    assert screen._content._metric_queue is None
+    assert screen._content._metric_status.text() == "Chưa kết nối máy chủ"
+    assert [label.text() for label in screen._content._metric_values] == ["—"] * 3
     screen.close()
     screen.deleteLater()
     app.processEvents()
